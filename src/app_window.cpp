@@ -167,6 +167,7 @@ AppWindow::~AppWindow() {
     m_rtf.Close();
     m_html.Close();
     m_htmlBounds = {};
+    DestroyTooltipOverlay();
     if (m_videoInputHwnd) { DestroyWindow(m_videoInputHwnd); m_videoInputHwnd = nullptr; }
     m_keyboardFocusId = 0;
     m_folder.Close();
@@ -576,6 +577,7 @@ bool AppWindow::OpenFile(const std::wstring& filePath) {
     m_rtf.Close();
     m_html.Close();
     m_htmlBounds = {};
+    DestroyTooltipOverlay();
     if (m_videoInputHwnd) { DestroyWindow(m_videoInputHwnd); m_videoInputHwnd = nullptr; }
     m_keyboardFocusId = 0;
     m_folder.Close();
@@ -2606,7 +2608,9 @@ void AppWindow::Render(HDC outHdc) {
         m_btnSettingsRect = {};
         m_btnOpenWithRect = {};
         m_btnOverflowRect = {};
-        m_showOverflowMenu = false;
+        // Only the dock overflow belongs to the dock: a HUD/context menu is
+        // anchored elsewhere and must survive the dock being absent.
+        if (!m_menuAbove && !m_menuContext) m_showOverflowMenu = false;
     }
 
     // 5. Render Floating Overlays (Search Bar, Inspector, Settings Modal, and Overflow Menu)
@@ -2632,15 +2636,7 @@ void AppWindow::Render(HDC outHdc) {
                      m_hoveredButtonId == BTN_INFO || m_hoveredButtonId == BTN_OPEN_WITH ||
                      m_hoveredButtonId == BTN_SETTINGS || m_hoveredButtonId == BTN_OVERFLOW_MENU;
 
-    if (m_tooltipAlpha > 0.05f && m_hoveredButtonId != BTN_NONE && (!isDockBtn || m_dockOpacity > 0.5f)) {
-        const WCHAR* tipText = GetButtonTooltip(m_hoveredButtonId);
-        if (tipText) {
-            D2D1_RECT_F btnRect = GetButtonRect(m_hoveredButtonId);
-            float anchorX = btnRect.left + (btnRect.right - btnRect.left) / 2.0f;
-            float anchorY = btnRect.bottom + 4.0f;
-            m_d2d.DrawMicroTooltip(anchorX, anchorY, tipText, m_tooltipAlpha);
-        }
-    }
+    UpdateTooltipOverlay();
 
     // 7. Render Toast Notification (always on top of canvas and dock)
     if (m_toastOpacity > 0.01f) {
@@ -4143,25 +4139,158 @@ std::vector<AppWindow::OverflowMenuItem> AppWindow::GetCurrentOverflowItems() co
     return items;
 }
 
+void AppWindow::OpenThemedMenu(std::vector<OverflowMenuItem> items,
+                               const D2D1_RECT_F& anchor, bool above, bool context) {
+    if (items.empty()) return;
+    m_menuItems = std::move(items);
+    m_menuAnchor = anchor;
+    m_menuAbove = above;
+    m_menuContext = context;
+    m_showOverflowMenu = true;
+    m_overflowMenuAnim = 0.0f;
+    m_overflowScrollY = 0.0f;
+    m_targetOverflowScrollY = 0.0f;
+    m_overflowHoveredIndex = -1;
+    m_menuClipRect = {};
+    EnsureAnimTimer();
+    InvalidateRect(m_hwnd, NULL, FALSE);
+}
+
+void AppWindow::CloseThemedMenu() {
+    if (!m_showOverflowMenu) return;
+    m_showOverflowMenu = false;
+    ClearMenuChildClip();
+    InvalidateRect(m_hwnd, NULL, FALSE);
+}
+
+void AppWindow::ClearMenuChildClip() {
+    if (!m_menuClipActive) return;
+    m_menuClipActive = false;
+    m_menuClipRect = {};
+    HWND video = (!m_isAudioOnly && m_docType == DocumentType::Media)
+                     ? m_media.GetVideoHwnd() : nullptr;
+    if (video) SetWindowRgn(video, nullptr, TRUE);
+    if (m_html.IsActive() && m_html.HostWindow()) {
+        SetWindowRgn(m_html.HostWindow(), nullptr, TRUE);
+    }
+}
+
+void AppWindow::UpdateMenuChildClip() {
+    if (!m_showOverflowMenu) {
+        ClearMenuChildClip();
+        return;
+    }
+    HWND video = (!m_isAudioOnly && m_docType == DocumentType::Media)
+                     ? m_media.GetVideoHwnd() : nullptr;
+    HWND web = (m_html.IsActive() && m_html.HostWindow()) ? m_html.HostWindow() : nullptr;
+    if (!video && !web) {
+        ClearMenuChildClip();
+        return;
+    }
+    if (m_overflowMenuRect.right <= m_overflowMenuRect.left) return;
+
+    if (m_menuClipActive && m_menuClipRect.left == m_overflowMenuRect.left &&
+        m_menuClipRect.top == m_overflowMenuRect.top &&
+        m_menuClipRect.right == m_overflowMenuRect.right &&
+        m_menuClipRect.bottom == m_overflowMenuRect.bottom) {
+        return;  // unchanged
+    }
+
+    // Menu rect in client pixels, padded for the drop shadow.
+    const float pad = 10.0f;
+    RECT holePx = {
+        (LONG)((m_overflowMenuRect.left - pad) * m_dpiScale),
+        (LONG)((m_overflowMenuRect.top - pad) * m_dpiScale),
+        (LONG)((m_overflowMenuRect.right + pad) * m_dpiScale),
+        (LONG)((m_overflowMenuRect.bottom + pad) * m_dpiScale)
+    };
+
+    auto clip = [&](HWND child) {
+        RECT rc = {};
+        GetClientRect(child, &rc);
+        if (rc.right <= 0 || rc.bottom <= 0) return;
+        // Client px -> screen -> child client px.
+        POINT tl = { holePx.left, holePx.top };
+        POINT br = { holePx.right, holePx.bottom };
+        ClientToScreen(m_hwnd, &tl);
+        ClientToScreen(m_hwnd, &br);
+        ScreenToClient(child, &tl);
+        ScreenToClient(child, &br);
+        RECT hole = { tl.x, tl.y, br.x, br.y };
+        if (hole.right <= 0 || hole.bottom <= 0 ||
+            hole.left >= rc.right || hole.top >= rc.bottom) {
+            SetWindowRgn(child, nullptr, TRUE);  // menu is off the child entirely
+            return;
+        }
+        HRGN full = CreateRectRgn(rc.left, rc.top, rc.right, rc.bottom);
+        HRGN cut = CreateRectRgn(hole.left, hole.top, hole.right, hole.bottom);
+        if (CombineRgn(full, full, cut, RGN_DIFF) == ERROR) {
+            DeleteObject(cut);
+            DeleteObject(full);
+            return;
+        }
+        DeleteObject(cut);
+        SetWindowRgn(child, full, TRUE);  // window owns the region now
+    };
+
+    if (video) clip(video);
+    if (web) clip(web);
+
+    m_menuClipRect = m_overflowMenuRect;
+    m_menuClipActive = true;
+}
+
+std::vector<AppWindow::OverflowMenuItem> AppWindow::GetHudMoreItems() const {
+    std::vector<OverflowMenuItem> items;
+    std::wstring appName = m_openWithAppName.empty() ? L"default app" : m_openWithAppName;
+    if (appName.length() > 18) appName = appName.substr(0, 16) + L"...";
+
+    items.push_back({ BTN_PLAY_PAUSE, m_media.IsPlaying() ? ICON_PAUSE : ICON_PLAY,
+                      m_media.IsPlaying() ? L"Pause" : L"Play", L"Space", false, false, true });
+    items.push_back({ BTN_HUD_LOOP, ICON_LOOP, m_isLooping ? L"Loop on" : L"Loop off",
+                      L"", false, m_isLooping, true });
+    items.push_back({ BTN_MUTE, ICON_VOLUME, m_media.IsMuted() ? L"Unmute" : L"Mute",
+                      L"M", false, m_media.IsMuted(), true });
+    if (!m_isAudioOnly) {
+        items.push_back({ BTN_LOG_LUT, ICON_ZOOM_FIT,
+                          m_media.IsLogTransformActive() ? L"Rec.709 active" : L"Convert Log to Rec.709",
+                          L"C", false, m_media.IsLogTransformActive(), true });
+    }
+    items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+    items.push_back({ BTN_INFO, ICON_INFO, L"File info", L"I", false, false, true });
+    items.push_back({ BTN_OPEN_WITH, ICON_OPEN_WITH, L"Open with " + appName, L"Enter", false, false, true });
+    items.push_back({ BTN_UNSUPPORTED_REVEAL, ICON_FOLDER, L"Show in folder", L"Ctrl+Shift+R", false, false, true });
+    items.push_back({ BTN_UNSUPPORTED_COPY, ICON_COPY, L"Copy path", L"Ctrl+C", false, false, true });
+    items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+    items.push_back({ BTN_SETTINGS, ICON_SETTINGS, L"Settings", L"Ctrl+,", false, false, true });
+    items.push_back({ BTN_TOOLBAR_FS, ICON_FULLSCREEN,
+                      m_isFullscreen ? L"Exit fullscreen" : L"Fullscreen", L"F", false, false, true });
+    return items;
+}
+
 void AppWindow::RenderOverflowMenu(const D2D1_RECT_F& canvasRect) {
     ID2D1HwndRenderTarget* rt = m_d2d.GetRenderTarget();
+    if (!m_showOverflowMenu && m_menuClipActive) ClearMenuChildClip();
     if (!rt || (m_overflowMenuAnim <= 0.005f && !m_showOverflowMenu)) {
         m_overflowMenuRect = {};
         return;
     }
 
-    std::vector<OverflowMenuItem> items = GetCurrentOverflowItems();
-    if (items.empty()) return;
+    const std::vector<OverflowMenuItem>& items = m_menuItems;
+    if (items.empty()) {
+        m_overflowMenuRect = {};
+        return;
+    }
 
     float itemH = 28.0f;
     float dividerH = 5.0f;
     float padY = 5.0f;
     float menuW = 230.0f;
 
-    // A zero-width anchor means the toolbar's current tier has no overflow button
-    // (full sizes render every action inline). Rendering here would clamp the menu
-    // to the window's left corner and overlap the PDF sidebar — suppress instead.
-    if (m_btnOverflowRect.right <= m_btnOverflowRect.left) {
+    // Explicit anchor (HUD / context menu), otherwise the dock overflow button.
+    D2D1_RECT_F anchor = m_menuAnchor;
+    if (anchor.right <= anchor.left) anchor = m_btnOverflowRect;
+    if (anchor.right <= anchor.left) {
         m_overflowMenuRect = {};
         return;
     }
@@ -4173,24 +4302,40 @@ void AppWindow::RenderOverflowMenu(const D2D1_RECT_F& canvasRect) {
     }
     m_overflowTotalH = totalMenuH;
 
-    // Anchor: right-aligned with m_btnOverflowRect, STRICTLY downwards!
-    float menuX = std::floor(m_btnOverflowRect.right - menuW + 0.5f);
-    float menuY = std::floor(m_btnOverflowRect.bottom + 6.0f + 0.5f);
+    float menuX = 0.0f;
+    float menuY = 0.0f;
+    float renderH = 0.0f;
+    bool needsScroll = false;
 
-    // Optical entrance slide (-6px to 0px)
-    float slideY = (1.0f - m_overflowMenuAnim) * -6.0f;
+    if (m_menuContext) {
+        // At the cursor: below by default, flipped above when space runs out.
+        float spaceBelow = canvasRect.bottom - anchor.top - 8.0f;
+        bool openAbove = (totalMenuH > spaceBelow) && (anchor.top - canvasRect.top > 120.0f);
+        float space = openAbove ? (anchor.top - canvasRect.top - 8.0f) : spaceBelow;
+        renderH = (std::min)(totalMenuH, (std::max)(80.0f, space));
+        menuX = std::floor(anchor.left + 0.5f);
+        menuY = openAbove ? (anchor.top - 4.0f - renderH) : (anchor.top + 2.0f);
+    } else if (m_menuAbove) {
+        // HUD: grows upwards, never over the bar.
+        float spaceAbove = anchor.top - canvasRect.top - 8.0f;
+        renderH = (std::min)(totalMenuH, (std::max)(80.0f, spaceAbove));
+        menuX = std::floor(anchor.right - menuW + 0.5f);
+        menuY = std::floor(anchor.top - 6.0f - renderH + 0.5f);
+    } else {
+        // Dock: right-aligned, strictly downwards.
+        menuX = std::floor(anchor.right - menuW + 0.5f);
+        menuY = std::floor(anchor.bottom + 6.0f + 0.5f);
+        float availH = canvasRect.bottom - menuY - 8.0f;
+        if (availH < 80.0f) availH = 80.0f;
+        renderH = (std::min)(totalMenuH, availH);
+    }
+    needsScroll = (totalMenuH > renderH);
+
+    float slideY = (1.0f - m_overflowMenuAnim) * (m_menuAbove ? 6.0f : -6.0f);
     menuY = std::floor(menuY + slideY + 0.5f);
 
-    // Horizontal bounds clamping
     if (menuX + menuW > canvasRect.right - 8.0f) menuX = canvasRect.right - 8.0f - menuW;
     if (menuX < 8.0f) menuX = 8.0f;
-
-    // Constrain height strictly to canvas bounds downwards
-    float availH = canvasRect.bottom - menuY - 8.0f;
-    if (availH < 80.0f) availH = 80.0f;
-
-    float renderH = (totalMenuH < availH) ? totalMenuH : availH;
-    bool needsScroll = (totalMenuH > renderH);
 
     if (!needsScroll) {
         m_overflowScrollY = 0.0f;
@@ -4297,6 +4442,8 @@ void AppWindow::RenderOverflowMenu(const D2D1_RECT_F& canvasRect) {
     if (pushLayer && m_overflowMenuLayer) {
         rt->PopLayer();
     }
+
+    UpdateMenuChildClip();
 }
 
 void AppWindow::DrawMenuIcon(float cx, float cy, float size, IconType icon, ID2D1Brush* brush) {
@@ -4336,7 +4483,7 @@ int AppWindow::GetOverflowItemIndexAt(const D2D1_POINT_2F& pt) const {
         return -1;
     }
 
-    std::vector<OverflowMenuItem> items = GetCurrentOverflowItems();
+    const std::vector<OverflowMenuItem>& items = m_menuItems;
     float itemH = 28.0f;
     float dividerH = 5.0f;
     float padY = 5.0f;
@@ -4358,15 +4505,15 @@ int AppWindow::GetOverflowItemIndexAt(const D2D1_POINT_2F& pt) const {
 void AppWindow::HandleOverflowMenuClick(const D2D1_POINT_2F& pt) {
     int idx = GetOverflowItemIndexAt(pt);
     if (idx >= 0) {
-        std::vector<OverflowMenuItem> items = GetCurrentOverflowItems();
-        if (idx < (int)items.size() && items[idx].isEnabled && !items[idx].isDivider) {
-            ExecuteOverflowCommand(items[idx].id);
+        if (idx < (int)m_menuItems.size() && m_menuItems[idx].isEnabled &&
+            !m_menuItems[idx].isDivider) {
+            ExecuteOverflowCommand(m_menuItems[idx].id);
         }
     }
 }
 
 void AppWindow::ExecuteOverflowCommand(int buttonId) {
-    m_showOverflowMenu = false;
+    CloseThemedMenu();
     InvalidateRect(m_hwnd, NULL, FALSE);
 
     switch (buttonId) {
@@ -4445,7 +4592,34 @@ void AppWindow::ExecuteOverflowCommand(int buttonId) {
             ShowToast(m_text.IsTableView() ? L"Table view" : L"Text view");
             InvalidateRect(m_hwnd, NULL, FALSE);
             break;
+        case BTN_PLAY_PAUSE:
+            WakeAllUiAndCursor();
+            m_media.TogglePlayPause();
+            EnsureAnimTimer();
+            InvalidateRect(m_hwnd, NULL, FALSE);
+            if (m_hudHwnd) InvalidateRect(m_hudHwnd, NULL, FALSE);
+            break;
+        case BTN_MUTE:
+            m_media.ToggleMute();
+            InvalidateRect(m_hwnd, NULL, FALSE);
+            if (m_hudHwnd) InvalidateRect(m_hudHwnd, NULL, FALSE);
+            break;
+        case BTN_HUD_LOOP:
+            m_isLooping = !m_isLooping;
+            SaveLoopPref();
+            InvalidateRect(m_hwnd, NULL, FALSE);
+            if (m_hudHwnd) InvalidateRect(m_hudHwnd, NULL, FALSE);
+            break;
+        case BTN_LOG_LUT:
+            m_media.CycleLogTransform();
+            ShowToast(m_media.GetLogTransformStatusText());
+            InvalidateRect(m_hwnd, NULL, FALSE);
+            if (m_hudHwnd) InvalidateRect(m_hudHwnd, NULL, FALSE);
+            break;
         default:
+            if (buttonId >= IDM_CTX_UNDO && buttonId <= IDM_CTX_SIMULATE_UPDATE) {
+                ExecuteContextCommand(buttonId);
+            }
             break;
     }
 }
@@ -5775,6 +5949,236 @@ LRESULT CALLBACK AppWindow::VideoInputWndProc(HWND hwnd, UINT msg, WPARAM wParam
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+LRESULT CALLBACK AppWindow::TipWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;      // never steals a click
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        default:
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+void AppWindow::DestroyTooltipOverlay() {
+    if (m_tipHwnd) {
+        DestroyWindow(m_tipHwnd);
+        m_tipHwnd = nullptr;
+    }
+    m_tipVisible = false;
+    m_tipText.clear();
+    if (m_tipFactory) {
+        m_tipFactory->Release();
+        m_tipFactory = nullptr;
+    }
+}
+
+void AppWindow::UpdateTooltipOverlay() {
+    const WCHAR* text = nullptr;
+    POINT anchor = {};
+    bool above = false;
+
+    // An open menu owns the surface: never park a hover label next to it.
+    if (m_tooltipAlpha > 0.05f && !m_showOverflowMenu) {
+        const bool isDockBtn =
+            (m_hoveredButtonId >= BTN_SIDEBAR && m_hoveredButtonId <= BTN_TOOLBAR_FS) ||
+            m_hoveredButtonId == BTN_SEARCH || m_hoveredButtonId == BTN_CROP ||
+            m_hoveredButtonId == BTN_INFO || m_hoveredButtonId == BTN_OPEN_WITH ||
+            m_hoveredButtonId == BTN_SETTINGS || m_hoveredButtonId == BTN_OVERFLOW_MENU;
+
+        if (m_hoveredButtonId != BTN_NONE && (!isDockBtn || m_dockOpacity > 0.5f)) {
+            text = GetButtonTooltip(m_hoveredButtonId);
+            D2D1_RECT_F btn = GetButtonRect(m_hoveredButtonId);
+            POINT p = { (LONG)((btn.left + btn.right) * 0.5f * m_dpiScale), 0 };
+            if (isDockBtn) {
+                // Below the floating pill, never over it.
+                p.y = (LONG)((m_topDockRect.bottom + 4.0f) * m_dpiScale);
+                ClientToScreen(m_hwnd, &p);
+                anchor = p;
+                above = false;
+            } else {
+                p.y = (LONG)((btn.bottom + 2.0f) * m_dpiScale);
+                ClientToScreen(m_hwnd, &p);
+                anchor = p;
+                above = true;
+            }
+        } else if (m_docType == DocumentType::Media && m_hudHoveredButtonId != 0 &&
+                   m_hudHwnd && IsWindowVisible(m_hudHwnd)) {
+            D2D1_RECT_F btn = {};
+            switch (m_hudHoveredButtonId) {
+                case BTN_PLAY_PAUSE: btn = m_hudBtnPlayPause; break;
+                case BTN_SKIP_BACK: btn = m_hudBtnSkipBack; break;
+                case BTN_SKIP_FORWARD: btn = m_hudBtnSkipForward; break;
+                case BTN_HUD_LOOP: btn = m_hudBtnLoop; break;
+                case BTN_LOG_LUT: btn = m_hudBtnLog; break;
+                case BTN_MUTE: btn = m_hudBtnMute; break;
+                case BTN_FULLSCREEN: btn = m_hudBtnFullscreen; break;
+                case BTN_HUD_MORE: btn = m_hudBtnMore; break;
+                default: break;
+            }
+            switch (m_hudHoveredButtonId) {
+                case BTN_PLAY_PAUSE: text = m_media.IsPlaying() ? L"Pause (Space)" : L"Play (Space)"; break;
+                case BTN_SKIP_BACK: text = L"Previous file (←)"; break;
+                case BTN_SKIP_FORWARD: text = L"Next file (→)"; break;
+                case BTN_HUD_LOOP: text = m_isLooping ? L"Loop on" : L"Loop off"; break;
+                case BTN_LOG_LUT: text = m_media.IsLogTransformActive() ? L"Rec.709 active (C)" : L"Convert Log to Rec.709 (C)"; break;
+                case BTN_MUTE: text = m_media.IsMuted() ? L"Unmute (M)" : L"Mute (M)"; break;
+                case BTN_FULLSCREEN: text = m_isFullscreen ? L"Exit fullscreen (Esc)" : L"Fullscreen (F)"; break;
+                case BTN_HUD_MORE: text = L"More actions"; break;
+                default: break;
+            }
+            if (text && btn.right > btn.left) {
+                RECT hudRc = {};
+                if (GetWindowRect(m_hudHwnd, &hudRc)) {
+                    anchor.x = hudRc.left + (LONG)((btn.left + btn.right) * 0.5f * m_dpiScale);
+                    anchor.y = hudRc.top;
+                    above = true;
+                } else {
+                    text = nullptr;
+                }
+            }
+        }
+    }
+
+    if (!text || !*text) {
+        if (m_tipHwnd && m_tipVisible) {
+            ShowWindow(m_tipHwnd, SW_HIDE);
+            m_tipVisible = false;
+        }
+        return;
+    }
+
+    if (!m_tipHwnd) {
+        static bool registered = [] {
+            WNDCLASSEXW wc = {};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = TipWndProc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"WinPreviewTip";
+            return RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+        }();
+        if (!registered) return;
+        m_tipHwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            L"WinPreviewTip", L"", WS_POPUP, 0, 0, 10, 10,
+            m_hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!m_tipHwnd) return;
+        if (!m_tipFactory) {
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_tipFactory);
+        }
+    }
+
+    if (m_tipVisible && text == m_tipText && anchor.x == m_tipAnchor.x &&
+        anchor.y == m_tipAnchor.y && above == m_tipAbove) {
+        return;
+    }
+
+    IDWriteFactory* dwrite = m_d2d.GetDWriteFactory();
+    IDWriteTextFormat* font = m_d2d.FontCaption;
+    if (!dwrite || !font || !m_tipFactory) return;
+
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(dwrite->CreateTextLayout(text, (UINT32)wcslen(text), font, 400.0f, 24.0f, &layout)) || !layout) {
+        return;
+    }
+    DWRITE_TEXT_METRICS tm = {};
+    layout->GetMetrics(&tm);
+    layout->Release();
+
+    const float padX = 10.0f;
+    const float pillH = 24.0f;
+    const float shadow = 6.0f;
+    float pillW = (std::max)(44.0f, tm.width + padX * 2.0f);
+    int pxW = (int)((pillW + shadow * 2.0f) * m_dpiScale + 0.5f);
+    int pxH = (int)((pillH + shadow * 2.0f) * m_dpiScale + 0.5f);
+
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = pxW;
+    bmi.bmiHeader.biHeight = -pxH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(memDc, dib);
+
+    ID2D1DCRenderTarget* rt = nullptr;
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f * m_dpiScale, 96.0f * m_dpiScale);
+    if (SUCCEEDED(m_tipFactory->CreateDCRenderTarget(&props, &rt)) && rt) {
+        RECT bind = { 0, 0, pxW, pxH };
+        rt->BindDC(memDc, &bind);
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+        ID2D1SolidColorBrush* shadowBrush = nullptr;
+        ID2D1SolidColorBrush* bgBrush = nullptr;
+        ID2D1SolidColorBrush* borderBrush = nullptr;
+        ID2D1SolidColorBrush* textBrush = nullptr;
+        rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.38f), &shadowBrush);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.086f, 0.086f, 0.102f, 0.97f), &bgBrush);
+        rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.10f), &borderBrush);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.94f, 0.94f, 0.96f, 1.0f), &textBrush);
+
+        D2D1_ROUNDED_RECT sh = D2D1::RoundedRect(
+            D2D1::RectF(shadow, shadow + 2.0f, shadow + pillW, shadow + pillH + 3.0f), 7.0f, 7.0f);
+        D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+            D2D1::RectF(shadow, shadow, shadow + pillW, shadow + pillH), 7.0f, 7.0f);
+        if (shadowBrush) rt->FillRoundedRectangle(sh, shadowBrush);
+        if (bgBrush) rt->FillRoundedRectangle(pill, bgBrush);
+        if (borderBrush) rt->DrawRoundedRectangle(pill, borderBrush, 1.0f);
+
+        IDWriteTextLayout* tl = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextLayout(text, (UINT32)wcslen(text), font,
+                                               pillW, pillH, &tl)) && tl) {
+            tl->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tl->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            rt->DrawTextLayout(D2D1::Point2F(shadow, shadow), tl, textBrush);
+            tl->Release();
+        }
+        rt->EndDraw();
+
+        if (shadowBrush) shadowBrush->Release();
+        if (bgBrush) bgBrush->Release();
+        if (borderBrush) borderBrush->Release();
+        if (textBrush) textBrush->Release();
+        rt->Release();
+    }
+
+    int x = anchor.x - pxW / 2;
+    int y = above ? (anchor.y - pxH + (int)(shadow * m_dpiScale)) : anchor.y;
+    HMONITOR monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(monitor, &mi)) {
+        if (x < mi.rcWork.left + 4) x = mi.rcWork.left + 4;
+        if (x + pxW > mi.rcWork.right - 4) x = mi.rcWork.right - 4 - pxW;
+        if (y + pxH > mi.rcWork.bottom - 4) y = mi.rcWork.bottom - 4 - pxH;
+        if (y < mi.rcWork.top + 4) y = mi.rcWork.top + 4;
+    }
+
+    POINT dst = { x, y };
+    POINT src = { 0, 0 };
+    SIZE size = { pxW, pxH };
+    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(m_tipHwnd, screenDc, &dst, &size, memDc, &src, 0, &blend, ULW_ALPHA);
+    ShowWindow(m_tipHwnd, SW_SHOWNOACTIVATE);
+
+    SelectObject(memDc, old);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
+
+    m_tipText = text;
+    m_tipAnchor = anchor;
+    m_tipAbove = above;
+    m_tipVisible = true;
+}
+
 void AppWindow::LayoutHtmlView() {
     if (!m_html.IsActive()) return;
     RECT client = {};
@@ -5875,95 +6279,68 @@ void AppWindow::SaveCurrentTextFile() {
     }
 }
 
-void AppWindow::ShowContextMenu(int screenX, int screenY) {
-    if (m_docType == DocumentType::None) return;
-    ++m_contextMenuCount;
+std::vector<AppWindow::OverflowMenuItem> AppWindow::GetContextMenuItems() const {
+    std::vector<OverflowMenuItem> items;
+    const bool editing = (m_docType == DocumentType::Text || m_docType == DocumentType::Spreadsheet);
 
-    POINT ptScreen = { screenX, screenY };
-    POINT ptClient = ptScreen;
-    ScreenToClient(m_hwnd, &ptClient);
-    D2D1_POINT_2F pt = ClientToDip(ptClient);
-
-    HMENU hMenu = CreatePopupMenu();
-    if (!hMenu) return;
-
-    if (m_docType == DocumentType::Text || m_docType == DocumentType::Spreadsheet) {
-        D2D1_RECT_F canvasRect = GetCanvasRectDip();
-
-        // If not in table grid view, right-click repositions cursor if clicked outside selection
-        if (m_docType == DocumentType::Text || !m_text.IsTableView()) {
-            TextPos clickPos = m_text.PointToPosition(pt.x, pt.y, canvasRect, m_dpiScale);
-            bool clickInSel = false;
-            if (m_text.HasSelection()) {
-                TextPos selS = m_text.GetSelectionStart();
-                TextPos selE = m_text.GetSelectionEnd();
-                if (clickPos >= selS && clickPos <= selE) {
-                    clickInSel = true;
-                }
-            }
-            if (!clickInSel && pt.y >= m_text.GetHeaderTopPadding(m_dpiScale)) {
-                m_text.HandleClick(pt.x, pt.y, canvasRect, false, m_dpiScale);
-                InvalidateRect(m_hwnd, NULL, FALSE);
-            }
-        }
-
-        AppendMenuW(hMenu, m_text.CanUndo() ? MF_STRING : (MF_STRING | MF_GRAYED), IDM_CTX_UNDO, L"Undo\tCtrl+Z");
-        AppendMenuW(hMenu, m_text.CanRedo() ? MF_STRING : (MF_STRING | MF_GRAYED), IDM_CTX_REDO, L"Redo\tCtrl+Y");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, m_text.HasSelection() ? MF_STRING : (MF_STRING | MF_GRAYED), IDM_CTX_CUT, L"Cut\tCtrl+X");
-        AppendMenuW(hMenu, (m_text.HasSelection() || !m_text.GetAllText().empty()) ? MF_STRING : (MF_STRING | MF_GRAYED), IDM_CTX_COPY, L"Copy\tCtrl+C");
-        AppendMenuW(hMenu, IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_STRING : (MF_STRING | MF_GRAYED), IDM_CTX_PASTE, L"Paste\tCtrl+V");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_SELECT_ALL, L"Select all\tCtrl+A");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_SAVE, m_text.IsModified() ? L"Save*\tCtrl+S" : L"Save\tCtrl+S");
-        AppendMenuW(hMenu, MF_STRING | (m_text.IsWordWrap() ? MF_CHECKED : MF_UNCHECKED), IDM_CTX_WORD_WRAP, L"Word wrap\tAlt+Z");
+    if (editing) {
+        items.push_back({ IDM_CTX_UNDO, ICON_UNDO, L"Undo", L"Ctrl+Z", false, false, m_text.CanUndo() });
+        items.push_back({ IDM_CTX_REDO, ICON_REDO, L"Redo", L"Ctrl+Y", false, false, m_text.CanRedo() });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_CUT, ICON_CUT, L"Cut", L"Ctrl+X", false, false, m_text.HasSelection() });
+        items.push_back({ IDM_CTX_COPY, ICON_COPY, L"Copy", L"Ctrl+C", false, false,
+                          m_text.HasSelection() || !m_text.GetAllText().empty() });
+        items.push_back({ IDM_CTX_PASTE, ICON_PASTE, L"Paste", L"Ctrl+V", false, false,
+                          IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_SELECT_ALL, ICON_SEARCH, L"Select all", L"Ctrl+A", false, false, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_SAVE, ICON_SAVE, m_text.IsModified() ? L"Save*" : L"Save", L"Ctrl+S", false, false, true });
+        items.push_back({ IDM_CTX_WORD_WRAP, ICON_WRAP, L"Word wrap", L"Alt+Z", false, m_text.IsWordWrap(), true });
         if (m_docType == DocumentType::Spreadsheet) {
-            AppendMenuW(hMenu, MF_STRING | (m_text.IsTableView() ? MF_CHECKED : MF_UNCHECKED), IDM_CTX_TABLE_VIEW, L"Table view\tT");
+            items.push_back({ IDM_CTX_TABLE_VIEW, ICON_TABLE, L"Table view", L"T", false, m_text.IsTableView(), true });
         }
     } else if (m_docType == DocumentType::Image || m_docType == DocumentType::Pdf) {
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_ZOOM_IN, L"Zoom in\t+");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_ZOOM_OUT, L"Zoom out\t-");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_ZOOM_RESET, L"Actual size 100%\t0");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_ROTATE_LEFT, L"Rotate left\tCtrl+L");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_ROTATE_RIGHT, L"Rotate right\tCtrl+R");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING | (m_isFullscreen ? MF_CHECKED : MF_UNCHECKED), IDM_CTX_FULLSCREEN, L"Fullscreen\tF11");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_INFO, L"File info\tI");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_WITH, L"Open with...");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_REVEAL, L"Show in folder\tCtrl+Shift+R");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_PATH, L"Copy path\tCtrl+C");
+        items.push_back({ IDM_CTX_ZOOM_IN, ICON_ZOOM_IN, L"Zoom in", L"+", false, false, true });
+        items.push_back({ IDM_CTX_ZOOM_OUT, ICON_ZOOM_OUT, L"Zoom out", L"-", false, false, true });
+        items.push_back({ IDM_CTX_ZOOM_RESET, ICON_ZOOM_FIT, L"Actual size 100%", L"0", false, false, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_ROTATE_LEFT, ICON_ROTATE_LEFT, L"Rotate left", L"Ctrl+L", false, false, true });
+        items.push_back({ IDM_CTX_ROTATE_RIGHT, ICON_ROTATE_RIGHT, L"Rotate right", L"Ctrl+R", false, false, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_FULLSCREEN, ICON_FULLSCREEN, L"Fullscreen", L"F11", false, m_isFullscreen, true });
+        items.push_back({ IDM_CTX_INFO, ICON_INFO, L"File info", L"I", false, false, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_OPEN_WITH, ICON_OPEN_WITH, L"Open with...", L"", false, false, true });
+        items.push_back({ IDM_CTX_REVEAL, ICON_FOLDER, L"Show in folder", L"Ctrl+Shift+R", false, false, true });
+        items.push_back({ IDM_CTX_COPY_PATH, ICON_COPY, L"Copy path", L"Ctrl+C", false, false, true });
     } else {
         if (m_docType == DocumentType::Media) {
-            AppendMenuW(hMenu, MF_STRING, IDM_CTX_PLAY_PAUSE, m_media.IsPlaying() ? L"Pause\tSpace" : L"Play\tSpace");
-            AppendMenuW(hMenu, MF_STRING | (m_isLooping ? MF_CHECKED : MF_UNCHECKED), IDM_CTX_LOOP, L"Loop");
-            AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(hMenu, MF_STRING, IDM_CTX_INFO, L"File info\tI");
-            AppendMenuW(hMenu, MF_STRING | (m_isFullscreen ? MF_CHECKED : MF_UNCHECKED), IDM_CTX_FULLSCREEN, L"Fullscreen\tF11");
-        } else {
-            AppendMenuW(hMenu, MF_STRING, IDM_CTX_INFO, L"File info\tI");
-            AppendMenuW(hMenu, MF_STRING | (m_isFullscreen ? MF_CHECKED : MF_UNCHECKED), IDM_CTX_FULLSCREEN, L"Fullscreen\tF11");
+            items.push_back({ IDM_CTX_PLAY_PAUSE, m_media.IsPlaying() ? ICON_PAUSE : ICON_PLAY,
+                              m_media.IsPlaying() ? L"Pause" : L"Play", L"Space", false, false, true });
+            items.push_back({ IDM_CTX_LOOP, ICON_LOOP, L"Loop", L"", false, m_isLooping, true });
+            items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
         }
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_WITH, L"Open with...");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_REVEAL, L"Show in folder\tCtrl+Shift+R");
-        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_PATH, L"Copy path\tCtrl+C");
+        items.push_back({ IDM_CTX_INFO, ICON_INFO, L"File info", L"I", false, false, true });
+        items.push_back({ IDM_CTX_FULLSCREEN, ICON_FULLSCREEN, L"Fullscreen", L"F11", false, m_isFullscreen, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ IDM_CTX_OPEN_WITH, ICON_OPEN_WITH, L"Open with...", L"", false, false, true });
+        items.push_back({ IDM_CTX_REVEAL, ICON_FOLDER, L"Show in folder", L"Ctrl+Shift+R", false, false, true });
+        items.push_back({ IDM_CTX_COPY_PATH, ICON_COPY, L"Copy path", L"Ctrl+C", false, false, true });
     }
 
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hMenu, MF_STRING, IDM_CTX_SETTINGS, L"Settings\tCtrl+,");
-    AppendMenuW(hMenu, MF_STRING, IDM_CTX_CHECK_UPDATES, L"Check for updates\tCtrl+U");
-    AppendMenuW(hMenu, MF_STRING, IDM_CTX_SIMULATE_UPDATE, L"Simulate update prompt\tCtrl+Shift+U");
+    items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+    items.push_back({ IDM_CTX_SETTINGS, ICON_SETTINGS, L"Settings", L"Ctrl+,", false, false, true });
+    items.push_back({ IDM_CTX_CHECK_UPDATES, ICON_ZOOM_FIT, L"Check for updates", L"Ctrl+U", false, false, true });
+    items.push_back({ IDM_CTX_SIMULATE_UPDATE, ICON_INFO, L"Simulate update prompt", L"Ctrl+Shift+U", false, false, true });
+    return items;
+}
 
-    SetForegroundWindow(m_hwnd);
-    int cmd = TrackPopupMenu(hMenu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_RETURNCMD, screenX, screenY, 0, m_hwnd, NULL);
-    DestroyMenu(hMenu);
+void AppWindow::ExecuteContextCommand(int commandId) {
+    CloseThemedMenu();
+    if (commandId == 0) return;
 
-    if (cmd == 0) return;
-
-    switch (cmd) {
+    switch (commandId) {
         case IDM_CTX_UNDO:
             if (m_text.Undo()) { UpdateWindowTitle(); InvalidateRect(m_hwnd, NULL, FALSE); }
             break;
@@ -6060,6 +6437,44 @@ void AppWindow::ShowContextMenu(int screenX, int screenY) {
             InvalidateRect(m_hwnd, NULL, FALSE);
             break;
     }
+    InvalidateRect(m_hwnd, NULL, FALSE);
+}
+
+void AppWindow::ShowContextMenu(int screenX, int screenY) {
+    if (m_docType == DocumentType::None) return;
+    ++m_contextMenuCount;
+
+    POINT ptScreen = { screenX, screenY };
+    POINT ptClient = ptScreen;
+    ScreenToClient(m_hwnd, &ptClient);
+    D2D1_POINT_2F pt = ClientToDip(ptClient);
+
+    if (m_docType == DocumentType::Text || m_docType == DocumentType::Spreadsheet) {
+        D2D1_RECT_F canvasRect = GetCanvasRectDip();
+
+        // Right-clicking outside the selection repositions the caret first, so
+        // Cut/Copy act on what the pointer is over.
+        if (m_docType == DocumentType::Text || !m_text.IsTableView()) {
+            TextPos clickPos = m_text.PointToPosition(pt.x, pt.y, canvasRect, m_dpiScale);
+            bool clickInSel = false;
+            if (m_text.HasSelection()) {
+                TextPos selS = m_text.GetSelectionStart();
+                TextPos selE = m_text.GetSelectionEnd();
+                if (clickPos >= selS && clickPos <= selE) {
+                    clickInSel = true;
+                }
+            }
+            if (!clickInSel && pt.y >= m_text.GetHeaderTopPadding(m_dpiScale)) {
+                m_text.HandleClick(pt.x, pt.y, canvasRect, false, m_dpiScale);
+                InvalidateRect(m_hwnd, NULL, FALSE);
+            }
+        }
+    }
+
+    // The same themed menu component as the dock overflow and the HUD "More"
+    // menu: no native Win32 popup anywhere on the preview surface.
+    OpenThemedMenu(GetContextMenuItems(),
+                   D2D1::RectF(pt.x, pt.y, pt.x + 1.0f, pt.y), false, true);
 }
 
 void AppWindow::RenderCanvas(const D2D1_RECT_F& rect) {
@@ -8418,6 +8833,7 @@ void AppWindow::CloseCurrentPreview() {
     m_rtf.Close();
     m_html.Close();
     m_htmlBounds = {};
+    DestroyTooltipOverlay();
     if (m_videoInputHwnd) { DestroyWindow(m_videoInputHwnd); m_videoInputHwnd = nullptr; }
     m_keyboardFocusId = 0;
     m_folder.Close();
@@ -8573,6 +8989,7 @@ void AppWindow::ToggleGuiVisibility() {
 }
 
 void AppWindow::SetGuiVisibility(bool visible) {
+    m_lastChromeToggleTick = GetTickCount64();
     if (visible && !m_guiVisible) m_guiRevealedAt = GetTickCount64();
     m_guiVisible = visible;
     m_inactivityMs = 0;
@@ -8931,46 +9348,6 @@ void AppWindow::RenderHud() {
             IDWriteTextFormat* tipFont = m_d2d.FontBadge ? m_d2d.FontBadge : m_d2d.FontCaption;
             m_hudRenderTarget->DrawText(seekStr.c_str(), (UINT32)seekStr.length(), tipFont, textR, m_hudBrushText);
         }
-
-        // Micro-Tooltip for hovered HUD buttons
-        const WCHAR* hudTipText = nullptr;
-        D2D1_RECT_F tipBtnRect = {};
-        switch (m_hudHoveredButtonId) {
-            case BTN_PLAY_PAUSE: hudTipText = m_media.IsPlaying() ? L"Pause (Space)" : L"Play (Space)"; tipBtnRect = m_hudBtnPlayPause; break;
-            case BTN_SKIP_BACK: hudTipText = L"Previous file (←)"; tipBtnRect = m_hudBtnSkipBack; break;
-            case BTN_SKIP_FORWARD: hudTipText = L"Next file (→)"; tipBtnRect = m_hudBtnSkipForward; break;
-            case BTN_HUD_LOOP: hudTipText = m_isLooping ? L"Loop on" : L"Loop off"; tipBtnRect = m_hudBtnLoop; break;
-            case BTN_LOG_LUT: hudTipText = m_media.IsLogTransformActive() ? L"Rec.709 Active (C)" : L"Convert Log to Rec.709 (C)"; tipBtnRect = m_hudBtnLog; break;
-            case BTN_MUTE: hudTipText = m_media.IsMuted() ? L"Unmute (M)" : L"Mute (M)"; tipBtnRect = m_hudBtnMute; break;
-            case BTN_FULLSCREEN: hudTipText = m_isFullscreen ? L"Exit fullscreen (Esc)" : L"Fullscreen (F)"; tipBtnRect = m_hudBtnFullscreen; break;
-            case BTN_HUD_MORE: hudTipText = L"More actions"; tipBtnRect = m_hudBtnMore; break;
-        }
-        if (hudTipText && tipBtnRect.right > tipBtnRect.left) {
-            float tipCenterX = tipBtnRect.left + (tipBtnRect.right - tipBtnRect.left) / 2.0f;
-            float tipW = 0.0f;
-            IDWriteFactory* dwFactory = m_d2d.GetDWriteFactory();
-            if (dwFactory && m_d2d.FontCaption) {
-                IDWriteTextLayout* layout = nullptr;
-                if (SUCCEEDED(dwFactory->CreateTextLayout(hudTipText, (UINT32)wcslen(hudTipText), m_d2d.FontCaption, 300.0f, 24.0f, &layout)) && layout) {
-                    DWRITE_TEXT_METRICS tm;
-                    layout->GetMetrics(&tm);
-                    tipW = tm.width;
-                    layout->Release();
-                }
-            }
-            if (tipW <= 1.0f) tipW = (float)wcslen(hudTipText) * 7.5f;
-            float pillW = tipW + 16.0f;
-            float pillH = 22.0f;
-            float tipLeft = std::floor(tipCenterX - pillW / 2.0f + 0.5f);
-            float tipTop = std::floor(tipBtnRect.top - pillH - 6.0f + 0.5f);
-            if (tipLeft < 6.0f) tipLeft = 6.0f;
-            if (tipLeft + pillW > hudW - 6.0f) tipLeft = hudW - 6.0f - pillW;
-            D2D1_ROUNDED_RECT rpill = D2D1::RoundedRect(D2D1::RectF(tipLeft, tipTop, tipLeft + pillW, tipTop + pillH), 5.0f, 5.0f);
-            if (m_hudBrushTooltipBg) m_hudRenderTarget->FillRoundedRectangle(rpill, m_hudBrushTooltipBg);
-            if (m_hudBrushTooltipBorder) m_hudRenderTarget->DrawRoundedRectangle(rpill, m_hudBrushTooltipBorder, 1.0f);
-            D2D1_RECT_F textR = D2D1::RectF(tipLeft, tipTop + 2.0f, tipLeft + pillW, tipTop + pillH);
-            m_hudRenderTarget->DrawText(hudTipText, (UINT32)wcslen(hudTipText), m_d2d.FontCaptionCenter ? m_d2d.FontCaptionCenter : m_d2d.FontCaption, textR, m_hudBrushText);
-        }
     }
 
     HRESULT hudHr = m_hudRenderTarget->EndDraw();
@@ -9057,6 +9434,12 @@ LRESULT AppWindow::HandleHudMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (oldHover != m_hudHoveredButtonId || m_isScrubbing || m_isVolDragging) {
+                if (oldHover != m_hudHoveredButtonId) {
+                    m_hoverTimeMs = 0;
+                    m_tooltipAlpha = 0.0f;
+                    if (m_hudHoveredButtonId != 0) EnsureAnimTimer();
+                    InvalidateRect(m_hwnd, NULL, FALSE);
+                }
                 InvalidateRect(m_hudHwnd, NULL, FALSE);
             }
             return 0;
@@ -9065,6 +9448,8 @@ LRESULT AppWindow::HandleHudMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_MOUSELEAVE: {
             m_isHudMouseTracking = false;
             m_hudHoveredButtonId = 0;
+            m_tooltipAlpha = 0.0f;
+            InvalidateRect(m_hwnd, NULL, FALSE);
             InvalidateRect(m_hudHwnd, NULL, FALSE);
             return 0;
         }
@@ -10036,7 +10421,11 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             } else {
                 ++m_activateCount;
-                WakeAllUiAndCursor("WM_ACTIVATE");
+                // A click that sets capture can activate a background window.
+                // That activation must not undo the hide the same click made.
+                if (GetTickCount64() - m_lastChromeToggleTick > 300) {
+                    WakeAllUiAndCursor("WM_ACTIVATE");
+                }
                 if (m_docType == DocumentType::Media && m_hudHwnd && IsWindowVisible(m_hwnd) && !IsIconic(m_hwnd)) {
                     UpdateHudPosition();
                     SetWindowPos(m_hudHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -10064,13 +10453,20 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
-        case WM_APP + 103: /* WM_APP_HUD_MORE_MENU: open the HUD "More actions" menu */ {
+        case WM_APP + 103: /* WM_APP_HUD_MORE_MENU: themed "More actions" above the HUD */ {
             if (m_hudHwnd && m_hudBtnMore.right > m_hudBtnMore.left) {
                 RECT hudRc = {};
-                GetWindowRect(m_hudHwnd, &hudRc);
-                int menuX = hudRc.left + (int)DipToPx(m_hudBtnMore.left) - 40;
-                int menuY = hudRc.top;
-                ShowContextMenu(menuX, menuY);
+                if (GetWindowRect(m_hudHwnd, &hudRc)) {
+                    int btnCenterX = hudRc.left +
+                        (int)((m_hudBtnMore.left + m_hudBtnMore.right) * 0.5f * m_dpiScale);
+                    int btnTopY = hudRc.top + (int)(m_hudBtnMore.top * m_dpiScale);
+                    POINT anchorPt = { btnCenterX, btnTopY };
+                    ScreenToClient(m_hwnd, &anchorPt);
+                    D2D1_POINT_2F anchorDip = ClientToDip(anchorPt);
+                    D2D1_RECT_F anchor = D2D1::RectF(anchorDip.x - 20.0f, anchorDip.y,
+                                                    anchorDip.x + 20.0f, anchorDip.y);
+                    OpenThemedMenu(GetHudMoreItems(), anchor, true, false);
+                }
             }
             return 0;
         }
@@ -10365,6 +10761,15 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP + 210: /* Diagnostic: search open */ {
             return (LRESULT)(m_showSearch ? 1 : 0);
         }
+        case WM_APP + 308: /* Diagnostic: hovered toolbar button id */ {
+            return (LRESULT)m_hoveredButtonId;
+        }
+
+        case WM_APP + 309: /* Diagnostic: tooltip overlay state (alpha milli | hwnd flag) */ {
+            return (LRESULT)((int)(m_tooltipAlpha * 1000.0f) | (m_tipHwnd ? 0x10000 : 0) |
+                             (m_tipVisible ? 0x20000 : 0));
+        }
+
         case WM_APP + 211: /* Diagnostic: overflow menu open */ {
             return (LRESULT)(m_showOverflowMenu ? 1 : 0);
         }
@@ -10499,7 +10904,11 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                              m_hoveredButtonId == BTN_SEARCH || m_hoveredButtonId == BTN_CROP ||
                              m_hoveredButtonId == BTN_INFO || m_hoveredButtonId == BTN_OPEN_WITH ||
                              m_hoveredButtonId == BTN_SETTINGS || m_hoveredButtonId == BTN_OVERFLOW_MENU;
-            bool canShowTooltip = (m_hoveredButtonId != BTN_NONE) && (!isDockBtn || m_dockOpacity > 0.5f);
+            const bool hudTipTarget = (m_docType == DocumentType::Media &&
+                                       m_hudHoveredButtonId != 0 && m_hudHwnd &&
+                                       IsWindowVisible(m_hudHwnd));
+            bool canShowTooltip = (m_hoveredButtonId != BTN_NONE || hudTipTarget) &&
+                                  (!isDockBtn || m_dockOpacity > 0.5f);
 
             if (canShowTooltip) {
                 m_hoverTimeMs += 16;
@@ -10845,6 +11254,9 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 isDockFading || isHudFading ||
                 m_toastOpacity > 0.01f ||
                 (m_tooltipAlpha > 0.0f && m_tooltipAlpha < 0.995f) ||
+                (m_tooltipAlpha < 0.995f &&
+                    (m_hoveredButtonId != BTN_NONE ||
+                     (m_docType == DocumentType::Media && m_hudHoveredButtonId != 0))) ||
                 (isVisual && m_cleanShowcaseMode && m_guiVisible && m_inactivityMs < 2500.0f) ||
                 (m_docType == DocumentType::Text || m_docType == DocumentType::Spreadsheet) ||
                 (m_docType == DocumentType::Media &&
@@ -11505,7 +11917,7 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     HandleOverflowMenuClick(pt);
                     return 0;
                 } else if (!hit(m_btnOverflowRect)) {
-                    m_showOverflowMenu = false;
+                    CloseThemedMenu();
                     InvalidateRect(m_hwnd, NULL, FALSE);
                     return 0;
                 }
@@ -11875,11 +12287,12 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     OpenCurrentFileInDefaultApp();
                 } else if (hit(m_btnOverflowRect)) {
                     m_pressedButtonId = BTN_OVERFLOW_MENU;
-                    m_showOverflowMenu = !m_showOverflowMenu;
-                    EnsureAnimTimer();
-                    m_overflowScrollY = 0.0f;
-                    m_overflowHoveredIndex = -1;
-                    InvalidateRect(m_hwnd, NULL, FALSE);
+                    if (m_showOverflowMenu) {
+                        CloseThemedMenu();
+                        InvalidateRect(m_hwnd, NULL, FALSE);
+                    } else {
+                        OpenThemedMenu(GetCurrentOverflowItems(), m_btnOverflowRect, false, false);
+                    }
                 }
                 return 0;
             }
@@ -12261,6 +12674,12 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (oldHover != m_hoveredButtonId || oldThumbHover != m_hoveredThumbnailIndex) {
+                // Hovering a new control restarts the tooltip delay; the render
+                // pump may be asleep on a static document, so wake it here.
+                if (oldHover != m_hoveredButtonId && m_hoveredButtonId != BTN_NONE) {
+                    m_hoverTimeMs = 0;
+                    EnsureAnimTimer();
+                }
                 InvalidateRect(m_hwnd, NULL, FALSE);
             }
 
@@ -12388,6 +12807,13 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             // Touch/click-based function activations (double-click zoom / fullscreen) removed per design spec.
             // Rapid double-clicks are treated as safe interactions without unexpected zooms or playback interruptions.
+            return 0;
+        }
+
+        case WM_CANCELMODE: {
+            // Sent when capture is lost or the app is dismissed; the themed
+            // menu has no native popup to consume it, so close it here.
+            CloseThemedMenu();
             return 0;
         }
 
@@ -12666,7 +13092,7 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
             // -0.5 Overflow Menu Escape
             if (m_showOverflowMenu && wParam == VK_ESCAPE) {
-                m_showOverflowMenu = false;
+                CloseThemedMenu();
                 InvalidateRect(m_hwnd, NULL, FALSE);
                 return 0;
             }

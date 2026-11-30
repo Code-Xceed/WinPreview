@@ -1,12 +1,12 @@
 {
-  "version": "1.3.31",
-  "release_date": "2026-11-29",
+  "version": "1.3.32",
+  "release_date": "2026-11-30",
   "channel": "stable",
   "rollout": 100,
   "paused": false,
   "mandatory": false,
   "min_supported": "",
-  "notes": "What's new\n\n- Toolbar clicks are more reliable: the short 'don't hide yet' grace now applies only when the pointer just moved, so a click after any other reveal (activation, a previous click) is never ignored.\n- Hiding the toolbar can no longer be undone by the activation the same click causes, and the 60 fps pump re-arms itself, so a reveal can never freeze halfway and leave the toolbar invisible.\n- The toolbar show/hide regression is now covered by dedicated tests for images, audio and videos (including VLC's own video window).",
-  "changelog": "WinPreview 1.3.31 - toolbar click reliability follow-up. The 450 ms reveal grace now keys on pointer movement only (HandleCanvasChromeClick and the mouse-up path use snapshots), so activation/click reveals no longer swallow the next click. WM_ACTIVATE no longer re-shows the chrome within 300 ms of an explicit toggle (the click's own capture activation), EnsureAnimTimer re-arms unconditionally (a desynced timer flag could freeze a fade with target=1 and opacity=0), and HideMainWindow clears the timer flag. tests/chrome_toggle_test.py now asserts hidden->click->visible for image, audio and video overlay with retries for desktop activation noise.",
+  "notes": "What's new\n\n- Every menu is now part of the app's own dark interface: the toolbar overflow, the player's \"More actions\" menu and the right-click menu share one rounded, blurred menu with icons, shortcuts and dividers. The native Windows popup is gone from the preview surface.\n- Hover labels were moved out of the toolbar: the floating dock's tooltip now hangs below the pill, and the player's tooltips sit above its bar, so they never cover the controls you are reading about.\n- Menus opened over a playing video or a live HTML page no longer blank it: the child surface is clipped around the menu, so the video keeps playing underneath.\n- Labels are hidden while a menu is open, and Esc, a click elsewhere or losing capture closes the menu.",
+  "changelog": "WinPreview 1.3.32 - themed menus and tooltip placement. The overflow menu renderer is now one general OpenThemedMenu()/CloseThemedMenu() component used by the dock overflow (below the pill), the HUD 'More actions' button (above the bar) and ShowContextMenu (at the cursor, flipping above when space runs out); the native TrackPopupMenu path is gone from the preview surface and context commands dispatch through ExecuteContextCommand(). Tooltips moved out of the main window into a layered overlay window so they can never be hidden by VLC's surface, with the dock label below the pill and HUD labels above its bar. The overlay also carries the render pump wake-up on hover, so labels appear on static documents. Menus clip a hole in VLC/WebView2 child windows instead of hiding them, keeping video playing behind an open menu, and WM_CANCELMODE/Esc/outside clicks close them. Diagnostics: 308 hovered button, 309 tooltip state, 312 point hit-test, 314 forced tooltip.",
   "download_url": "https://github.com/Code-Xceed/WinPreview/releases/latest/download/WinPreview-Setup-x64.exe"
 }

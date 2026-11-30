@@ -313,6 +313,19 @@ if ($machine -ne 0x8664) { Fail ("Staged EXE is not x64 (machine 0x{0:X4})." -f 
 # ---------------------------------------------------------------------------
 if (-not $SkipTests) {
     Write-Host "`n[3/5] Running production verification suite..." -ForegroundColor Yellow
+    # The release manifest is written in step 5, after the installer's hash is
+    # known. A manifest left over from the previous release would make the
+    # version-consistency check fail for a version that has not shipped yet, so
+    # drop it here; it is regenerated (and verified) by the publish step itself.
+    $staleManifest = Join-Path $ScriptDir "dist\Installer\version.json"
+    if (Test-Path $staleManifest) {
+        try {
+            $staleVersion = ([string](Get-Content $staleManifest -Raw | ConvertFrom-Json).version).Trim()
+            if ($staleVersion -ne $releaseVersion) { Remove-Item $staleManifest -Force }
+        } catch {
+            Remove-Item $staleManifest -Force -ErrorAction SilentlyContinue
+        }
+    }
     $testScript = Join-Path $ScriptDir "tests\production_check.ps1"
     if (Test-Path $testScript) {
         & powershell -NoProfile -ExecutionPolicy Bypass -File $testScript -PackageDir $targetPublishDir

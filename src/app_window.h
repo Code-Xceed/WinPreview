@@ -234,6 +234,17 @@ private:
     bool m_guiRevealedByMouseOnDown = false;
     int m_lastToggleOutcome = 0;
     float m_lastToggleAgeMs = 0.0f;
+    ULONGLONG m_lastChromeToggleTick = 0;
+    // Transient chrome (tooltips) lives in its own layered window so it is
+    // never hidden by the video/WebView child windows.
+    HWND m_tipHwnd = nullptr;
+    ID2D1Factory* m_tipFactory = nullptr;
+    std::wstring m_tipText;
+    POINT m_tipAnchor = {};
+    bool m_tipAbove = false;
+    bool m_tipVisible = false;
+    bool m_menuClipActive = false;
+    D2D1_RECT_F m_menuClipRect = {};
     HWND m_videoInputHwnd = nullptr;
     LRESULT m_videoClickCount = 0;
     bool m_isAudioOnly = false;
@@ -291,6 +302,9 @@ private:
     void CycleDockFocus(bool backwards);
     void ActivateFocusedDockButton();
     void LayoutHtmlView();
+    void UpdateTooltipOverlay();
+    void DestroyTooltipOverlay();
+    static LRESULT CALLBACK TipWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     // Chrome show/hide from a canvas click, based on what is actually on screen.
     void HandleCanvasChromeClick();
     void EnsureVideoInputOverlay();
@@ -678,7 +692,24 @@ private:
         bool isChecked = false;
         bool isEnabled = true;
     };
+    // Themed menu state: items are snapshotted when it opens, so the menu stays
+    // consistent while the document state changes underneath it.
+    std::vector<OverflowMenuItem> m_menuItems;
+    D2D1_RECT_F m_menuAnchor = {};
+    bool m_menuAbove = false;
+    bool m_menuContext = false;
     std::vector<OverflowMenuItem> GetCurrentOverflowItems() const;
+    std::vector<OverflowMenuItem> GetHudMoreItems() const;
+    std::vector<OverflowMenuItem> GetContextMenuItems() const;
+    void OpenThemedMenu(std::vector<OverflowMenuItem> items, const D2D1_RECT_F& anchor,
+                        bool above, bool context);
+    void CloseThemedMenu();
+    // Child windows (VLC's surface, WebView2) always paint above the
+    // parent's Direct2D canvas. While a menu is open we clip a hole in
+    // them instead of hiding them, so playing media keeps playing.
+    void UpdateMenuChildClip();
+    void ClearMenuChildClip();
+    void ExecuteContextCommand(int commandId);
     void RenderOverflowMenu(const D2D1_RECT_F& canvasRect);
     void DrawMenuIcon(float cx, float cy, float size, IconType icon, ID2D1Brush* brush);
     int GetOverflowItemIndexAt(const D2D1_POINT_2F& pt) const;
