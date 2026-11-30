@@ -230,6 +230,10 @@ private:
     int m_keyboardFocusId = 0;
     LRESULT m_leftDownCount = 0;
     bool m_dockWasVisibleOnMouseDown = false;
+    bool m_guiRevealedByMouseMove = false;
+    bool m_guiRevealedByMouseOnDown = false;
+    int m_lastToggleOutcome = 0;
+    float m_lastToggleAgeMs = 0.0f;
     HWND m_videoInputHwnd = nullptr;
     LRESULT m_videoClickCount = 0;
     bool m_isAudioOnly = false;

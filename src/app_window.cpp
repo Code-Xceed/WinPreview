@@ -5690,10 +5690,15 @@ void AppWindow::HandleCanvasChromeClick() {
     // true while the chrome is fully faded (auto-hide) or vice versa, which made
     // clicks feel dead after the toolbar disappeared.
     const bool chromeShown = (m_dockTargetOpacity > 0.5f);
+    m_lastToggleAgeMs = (float)(GetTickCount64() - m_guiRevealedAt);
     if (!chromeShown) {
+        m_lastToggleOutcome = 1;
         SetGuiVisibility(true);
-    } else if (GetTickCount64() - m_guiRevealedAt > 450) {
+    } else if (!m_guiRevealedByMouseMove || m_lastToggleAgeMs > 450.0f) {
+        m_lastToggleOutcome = 2;
         SetGuiVisibility(false);
+    } else {
+        m_lastToggleOutcome = 3;
     }
 }
 
@@ -8470,6 +8475,7 @@ void AppWindow::HideMainWindow() {
         ReleaseCapture();
     }
     KillTimer(m_hwnd, 1);
+    m_animTimerRunning = false;
     m_lastHideTime = GetTickCount();
 
     CloseCurrentPreview();
@@ -8488,8 +8494,11 @@ void AppWindow::SetCursorVisibility(bool visible) {
 }
 
 void AppWindow::EnsureAnimTimer() {
-    // Idempotent: arms the 16ms (60 FPS) render-pump only when visible and not already armed.
-    if (m_animTimerRunning || !m_hwnd || !IsWindow(m_hwnd)) return;
+    // Arms (or re-arms) the 16ms render pump. SetTimer is deliberately called
+    // even when the flag says the pump is running: a lost timer must never leave
+    // the dock frozen between its start and target opacity, which looked like
+    // the toolbar refusing to appear after a click.
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
     if (!IsWindowVisible(m_hwnd) || IsIconic(m_hwnd)) return;
     SetTimer(m_hwnd, 1, 16, NULL);
     m_animTimerRunning = true;
@@ -8513,6 +8522,14 @@ void AppWindow::WakeAllUiAndCursor(const char* reason) {
         else if (!strcmp(reason, "WM_ACTIVATE")) m_wakeCode = 4;
         else if (!strcmp(reason, "TOAST")) m_wakeCode = 5;
         else m_wakeCode = 9;
+
+        // Only pointer movement earns the "don't hide immediately" grace period.
+        // Activations and clicks do not: a click after them must work at once.
+        const bool byPointer =
+            !strcmp(reason, "WM_MOUSEMOVE") || !strcmp(reason, "VIDEO_MOUSEMOVE") ||
+            !strcmp(reason, "HUD_MOUSEMOVE") || !strcmp(reason, "WM_TIMER_FALLBACK");
+        if (byPointer) m_guiRevealedByMouseMove = true;
+        else if (strcmp(reason, "MOUSE_CLICK") != 0) m_guiRevealedByMouseMove = false;
     }
     EnsureAnimTimer();
     m_inactivityMs = 0;
@@ -8574,6 +8591,7 @@ void AppWindow::SetGuiVisibility(bool visible) {
         SetCursorVisibility(true);
     } else {
         m_dockTargetOpacity = 0.0f;
+        m_guiRevealedByMouseMove = false;
         if (m_docType == DocumentType::Media) {
             // Fade the HUD out; the timer hides the window once alpha reaches 0.
             m_hudTargetOpacity = 0.0f;
@@ -10191,6 +10209,15 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP + 278: /* Diagnostic: active font face index */ {
             return (LRESULT)(m_docType == DocumentType::Font ? m_font.GetFaceIndex() : 0);
         }
+        case WM_APP + 305: /* Diagnostic: last canvas toggle outcome (0 none,1 show,2 hide,3 grace) */ {
+            return (LRESULT)m_lastToggleOutcome;
+        }
+        case WM_APP + 306: /* Diagnostic: pointer-reveal flag */ {
+            return (LRESULT)(m_guiRevealedByMouseMove ? 1 : 0);
+        }
+        case WM_APP + 307: /* Diagnostic: pointer-reveal age at last toggle */ {
+            return (LRESULT)(int)m_lastToggleAgeMs;
+        }
         case WM_APP + 298: /* Diagnostic: main-window left-button-down count */ {
             return (LRESULT)m_leftDownCount;
         }
@@ -11355,6 +11382,7 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_hasDraggedDistance = false;
             m_guiVisibleOnMouseDown = m_guiVisible;
             m_dockWasVisibleOnMouseDown = (m_dockTargetOpacity > 0.5f);
+            m_guiRevealedByMouseOnDown = m_guiRevealedByMouseMove;
 
             WakeAllUiAndCursor();
 
@@ -12297,8 +12325,10 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (!hitDock && !hitSidebar) {
                     if (m_dockWasVisibleOnMouseDown) {
                         // A click that arrives right after mouse movement revealed the
-                        // controls should keep them, not hide them instantly.
-                        if (GetTickCount64() - m_guiRevealedAt > 450) {
+                        // controls should keep them, not hide them instantly. Other
+                        // reveals (activation, a previous click) never swallow a click.
+                        if (!m_guiRevealedByMouseOnDown ||
+                            GetTickCount64() - m_guiRevealedAt > 450) {
                             SetGuiVisibility(false);
                         }
                     } else {
