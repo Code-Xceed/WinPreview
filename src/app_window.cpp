@@ -2610,7 +2610,7 @@ void AppWindow::Render(HDC outHdc) {
         m_btnOverflowRect = {};
         // Only the dock overflow belongs to the dock: a HUD/context menu is
         // anchored elsewhere and must survive the dock being absent.
-        if (!m_menuAbove && !m_menuContext) m_showOverflowMenu = false;
+        if (!m_menuAbove && !m_menuContext) CloseThemedMenu();
     }
 
     // 5. Render Floating Overlays (Search Bar, Inspector, Settings Modal, and Overflow Menu)
@@ -2628,6 +2628,8 @@ void AppWindow::Render(HDC outHdc) {
     }
     if (m_showOverflowMenu) {
         RenderOverflowMenu(canvasRect);
+    } else if (m_menuClipActive) {
+        ClearMenuChildClip();
     }
 
     // 6. Render Micro-tooltip if active
@@ -4157,22 +4159,31 @@ void AppWindow::OpenThemedMenu(std::vector<OverflowMenuItem> items,
 }
 
 void AppWindow::CloseThemedMenu() {
-    if (!m_showOverflowMenu) return;
+    if (!m_showOverflowMenu && !m_menuClipActive) return;
     m_showOverflowMenu = false;
+    m_overflowHoveredIndex = -1;
+    m_overflowMenuAnim = 0.0f;
+    // Restoring the child surface is the part that must never be skipped: a
+    // leftover clip leaves a black hole where the menu was.
     ClearMenuChildClip();
-    InvalidateRect(m_hwnd, NULL, FALSE);
+    if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
 }
 
 void AppWindow::ClearMenuChildClip() {
-    if (!m_menuClipActive) return;
+    if (!m_menuClipActive && !m_menuClipVideo && !m_menuClipWeb) return;
     m_menuClipActive = false;
     m_menuClipRect = {};
-    HWND video = (!m_isAudioOnly && m_docType == DocumentType::Media)
-                     ? m_media.GetVideoHwnd() : nullptr;
-    if (video) SetWindowRgn(video, nullptr, TRUE);
-    if (m_html.IsActive() && m_html.HostWindow()) {
-        SetWindowRgn(m_html.HostWindow(), nullptr, TRUE);
+    m_menuClipChildRect = {};
+    // Restore the surfaces that actually carry the hole: the media engine keeps
+    // its window for reuse, so looking up "the current video" is not enough.
+    if (m_menuClipVideo && IsWindow(m_menuClipVideo)) {
+        SetWindowRgn(m_menuClipVideo, nullptr, TRUE);
     }
+    if (m_menuClipWeb && IsWindow(m_menuClipWeb)) {
+        SetWindowRgn(m_menuClipWeb, nullptr, TRUE);
+    }
+    m_menuClipVideo = nullptr;
+    m_menuClipWeb = nullptr;
 }
 
 void AppWindow::UpdateMenuChildClip() {
@@ -4189,7 +4200,15 @@ void AppWindow::UpdateMenuChildClip() {
     }
     if (m_overflowMenuRect.right <= m_overflowMenuRect.left) return;
 
-    if (m_menuClipActive && m_menuClipRect.left == m_overflowMenuRect.left &&
+    RECT childNow = {};
+    HWND guarded = video ? video : web;
+    if (guarded) GetWindowRect(guarded, &childNow);
+    const bool childMoved = m_menuClipChildRect.left != childNow.left ||
+                            m_menuClipChildRect.top != childNow.top ||
+                            m_menuClipChildRect.right != childNow.right ||
+                            m_menuClipChildRect.bottom != childNow.bottom;
+    if (m_menuClipActive && !childMoved &&
+        m_menuClipRect.left == m_overflowMenuRect.left &&
         m_menuClipRect.top == m_overflowMenuRect.top &&
         m_menuClipRect.right == m_overflowMenuRect.right &&
         m_menuClipRect.bottom == m_overflowMenuRect.bottom) {
@@ -4235,8 +4254,11 @@ void AppWindow::UpdateMenuChildClip() {
 
     if (video) clip(video);
     if (web) clip(web);
+    m_menuClipVideo = video;
+    m_menuClipWeb = web;
 
     m_menuClipRect = m_overflowMenuRect;
+    m_menuClipChildRect = childNow;
     m_menuClipActive = true;
 }
 
@@ -7235,8 +7257,7 @@ void AppWindow::SetShowUpdateSheet(bool show) {
         EnsureAnimTimer();
         m_showSettings = false;          // never stack modals
         m_settingsAnim = 0.0f;
-        m_showOverflowMenu = false;
-        m_overflowMenuAnim = 0.0f;
+        CloseThemedMenu();
     }
     InvalidateRect(m_hwnd, NULL, FALSE);
 }
@@ -8781,6 +8802,9 @@ void AppWindow::UpdateHudPosition() {
 
 void AppWindow::CloseCurrentPreview() {
     SaveBookProgress();
+    // The media engine keeps its video window for reuse: drop any menu hole
+    // before the surface is hidden, or the next video opens already clipped.
+    CloseThemedMenu();
     // 1. Reset all transient modals, menus, and drawers
     m_showSettings = false;
     m_settingsAnim = 0.0f;
@@ -8797,6 +8821,7 @@ void AppWindow::CloseCurrentPreview() {
     m_currentMatchIndex = -1;
     m_isCropActive = false;
     m_cropDragHandle = 0;
+    CloseThemedMenu();
     m_showOverflowMenu = false;
     m_overflowMenuAnim = 0.0f;
     m_overflowMenuRect = {};
@@ -8881,6 +8906,7 @@ void AppWindow::CloseCurrentPreview() {
 }
 
 void AppWindow::HideMainWindow() {
+    ClearMenuChildClip();
     if (m_hudHwnd) {
         ShowWindow(m_hudHwnd, SW_HIDE);
     }
@@ -9013,7 +9039,7 @@ void AppWindow::SetGuiVisibility(bool visible) {
             // Fade the HUD out; the timer hides the window once alpha reaches 0.
             m_hudTargetOpacity = 0.0f;
         }
-        m_showOverflowMenu = false;
+        CloseThemedMenu();
         SetCursorVisibility(false);
     }
     InvalidateRect(m_hwnd, NULL, FALSE);
@@ -10454,6 +10480,11 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_APP + 103: /* WM_APP_HUD_MORE_MENU: themed "More actions" above the HUD */ {
+            if (m_showOverflowMenu && !m_menuContext) {
+                // The button toggles: a second press closes its own menu.
+                CloseThemedMenu();
+                return 0;
+            }
             if (m_hudHwnd && m_hudBtnMore.right > m_hudBtnMore.left) {
                 RECT hudRc = {};
                 if (GetWindowRect(m_hudHwnd, &hudRc)) {

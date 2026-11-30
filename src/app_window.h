@@ -245,6 +245,9 @@ private:
     bool m_tipVisible = false;
     bool m_menuClipActive = false;
     D2D1_RECT_F m_menuClipRect = {};
+    RECT m_menuClipChildRect = {};   // guarded child placement when clipped
+    HWND m_menuClipVideo = nullptr;  // surfaces that actually carry a hole
+    HWND m_menuClipWeb = nullptr;
     HWND m_videoInputHwnd = nullptr;
     LRESULT m_videoClickCount = 0;
     bool m_isAudioOnly = false;
