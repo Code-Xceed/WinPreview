@@ -155,6 +155,9 @@ void TextEngine::DetectLanguage(const std::wstring& ext, const std::wstring& fil
 }
 
 bool TextEngine::LoadFile(const std::wstring& filePath, IDWriteFactory* dwriteFactory) {
+    // The cached widest-line extent drives horizontal scrolling; mark it
+    // dirty on entry so no editing branch can forget to.
+    InvalidateLayoutCache();
     Close();
     m_filePath = filePath;
     m_dwriteFactory = dwriteFactory;
@@ -335,6 +338,7 @@ void TextEngine::ToggleTableView() {
 }
 
 void TextEngine::ParseCsv(const std::wstring& content, wchar_t delimiter) {
+    InvalidateLayoutCache();
     m_rows.clear();
     m_columnWidths.clear();
     m_columnCount = 0;
@@ -977,6 +981,7 @@ void TextEngine::NoteUndoEdit(int kind) {
 }
 
 bool TextEngine::Undo() {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     if (m_undoStack.empty()) return false;
     UndoSnapshot cur;
@@ -997,6 +1002,7 @@ bool TextEngine::Undo() {
 }
 
 bool TextEngine::Redo() {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     if (m_redoStack.empty()) return false;
     UndoSnapshot cur;
@@ -1017,6 +1023,7 @@ bool TextEngine::Redo() {
 }
 
 bool TextEngine::DeleteSelection() {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     if (!HasSelection()) return false;
     PushUndo();
@@ -1045,6 +1052,7 @@ bool TextEngine::DeleteSelection() {
 }
 
 bool TextEngine::InsertChar(wchar_t ch) {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     const bool hadSelection = HasSelection();
     if (hadSelection) {
@@ -1069,6 +1077,7 @@ bool TextEngine::InsertChar(wchar_t ch) {
 }
 
 bool TextEngine::InsertNewline() {
+    InvalidateLayoutCache();
     if (HasSelection()) {
         DeleteSelection();
     }
@@ -1100,6 +1109,7 @@ bool TextEngine::InsertNewline() {
 }
 
 bool TextEngine::DeleteChar(bool backspace) {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     if (HasSelection()) {
         return DeleteSelection();
@@ -1252,6 +1262,7 @@ bool TextEngine::Copy(HWND hwnd) {
 }
 
 bool TextEngine::Cut(HWND hwnd) {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     if (!Copy(hwnd)) return false;
 
@@ -1276,6 +1287,7 @@ bool TextEngine::Cut(HWND hwnd) {
 }
 
 bool TextEngine::Paste(HWND hwnd) {
+    InvalidateLayoutCache();
     if (m_readOnly) return false;
     if (!OpenClipboard(hwnd)) return false;
     HANDLE hData = GetClipboardData(CF_UNICODETEXT);

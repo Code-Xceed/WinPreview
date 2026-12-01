@@ -58,6 +58,8 @@ public:
     void Close();
     // Marks the max-line-width cache dirty after any line-affecting edit.
     void InvalidateLayoutCache() { m_maxLineWidthDirty = true; }
+    // Diagnostics: cached widest-line extent, in DIP.
+    float MaxLineWidth() const { return m_maxLineWidth; }
 
     bool IsLoaded() const { return m_isLoaded; }
     TextFileType GetFileType() const { return m_fileType; }

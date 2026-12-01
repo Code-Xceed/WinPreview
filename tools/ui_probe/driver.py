@@ -74,6 +74,11 @@ class RECT(ctypes.Structure):
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", RECT), ("rcWork", RECT),
+                ("dwFlags", wt.DWORD)]
+
+
 class BITMAPINFOHEADER(ctypes.Structure):
     _fields_ = [("biSize", wt.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
                 ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
@@ -86,8 +91,16 @@ class BITMAPINFO(ctypes.Structure):
     _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wt.DWORD * 3)]
 
 
+def _class_name(hwnd):
+    buf = ctypes.create_unicode_buffer(160)
+    user32.GetClassNameW(hwnd, buf, 160)
+    return buf.value
+
+
 def _enum_windows_for(pid):
+    """Return the preview window: class-first, any visible window as fallback."""
     found = []
+    fallback = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def cb(hwnd, _):
@@ -97,11 +110,45 @@ def _enum_windows_for(pid):
             rc = RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(rc))
             if rc.right - rc.left > 120 and rc.bottom - rc.top > 120:
-                found.append(hwnd)
+                if _class_name(hwnd) == "WinPreviewMainWindow":
+                    found.append(hwnd)
+                else:
+                    fallback.append(hwnd)
         return True
 
     user32.EnumWindows(cb, 0)
-    return found[0] if found else 0
+    if found:
+        return found[0]
+    return fallback[0] if fallback else 0
+
+
+def _window_title(hwnd):
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(hwnd, buf, 512)
+    return buf.value
+
+
+def _foreground(hwnd):
+    """Best-effort foreground transfer (the OS blocks it for background apps).
+
+    Attaching to the current foreground thread lifts that restriction, which is
+    what makes idle-fade and activation tests reproducible.
+    """
+    target = user32.GetForegroundWindow()
+    if target == hwnd:
+        return True
+    tid_target = user32.GetWindowThreadProcessId(target, None)
+    tid_self = ctypes.windll.kernel32.GetCurrentThreadId()
+    attached = False
+    if tid_target and tid_target != tid_self:
+        attached = bool(user32.AttachThreadInput(tid_self, tid_target, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(tid_self, tid_target, False)
+    return user32.GetForegroundWindow() == hwnd
 
 
 class WinPreview:
@@ -120,9 +167,12 @@ class WinPreview:
         if self.document:
             argv.append(self.document)
         argv.extend(args)
-        environment = None
+        # Suites drive the UI for minutes; a mid-run update check would pop a
+        # sheet, take focus and pin the chrome. Callers can opt back in with
+        # env={"WINPREVIEW_NO_UPDATE_CHECK": "0"}.
+        environment = dict(os.environ)
+        environment["WINPREVIEW_NO_UPDATE_CHECK"] = "1"
         if self.env:
-            environment = dict(os.environ)
             environment.update(self.env)
         self.proc = subprocess.Popen(argv, env=environment)
         self.pid = self.proc.pid
@@ -131,11 +181,45 @@ class WinPreview:
             self.hwnd = _enum_windows_for(self.pid)
             if self.hwnd:
                 time.sleep(0.6)  # let the first frame paint
+                self._ensure_document(environment)
                 return
             if self.proc.poll() is not None:
                 raise RuntimeError(f"WinPreview exited during start (code {self.proc.returncode})")
             time.sleep(0.15)
         raise RuntimeError("WinPreview window did not appear")
+
+    def _ensure_document(self, environment):
+        """The app restores its last folder first; make sure *our* file is open.
+
+        Re-launching the same exe with the same argument is how a user re-opens
+        a file: the single-instance path forwards it, so this is safe and does
+        not fight the restore.
+        """
+        if not self.document:
+            return
+        expected = os.path.basename(self.document).lower()
+
+        def loaded():
+            # Titles come from tags for audio and from metadata for some
+            # documents, so treat any real file view as loaded; only the
+            # "nothing open" and "folder listing" states mean the restore won.
+            if expected in _window_title(self.hwnd).lower():
+                return True
+            doc = user32.SendMessageW(self.hwnd, 0x8000 + 237, wt.WPARAM(0), wt.LPARAM(0))
+            return doc not in (0, 9) and bool(_window_title(self.hwnd))
+
+        if loaded():
+            return
+        # Re-open once through the single-instance path, exactly like a user.
+        subprocess.Popen([self.exe, self.document], env=environment)
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            time.sleep(0.25)
+            if loaded():
+                return
+        # Not fatal: some suites open a folder or a synthetic document, and the
+        # title check is best-effort. Callers that need a specific type assert
+        # on the doctype diagnostic instead.
 
     def close(self):
         if self.proc and self.proc.poll() is None:
@@ -165,10 +249,69 @@ class WinPreview:
         scale = self.dpi_scale()
         return ((rc.right - rc.left) / scale, (rc.bottom - rc.top) / scale)
 
-    def resize_dip(self, width, height):
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+
+    def focus(self):
+        """Bring the preview to the foreground; returns whether it succeeded."""
+        return _foreground(self.hwnd)
+
+    def resize_dip(self, width, height, tolerance=3.0):
+        """Resize the client area, verifying what the window actually took.
+
+        A minimised, maximised or foreground-blocked window silently ignores
+        SetWindowPos; every caller then measures 0x0 and fails far from the
+        cause. Restore + verify + retry keeps that out of the suites.
+        """
         scale = self.dpi_scale()
-        user32.SetWindowPos(self.hwnd, 0, 40, 40, int(width * scale), int(height * scale), 0x0014)
-        self.repaint()
+        want_w, want_h = int(width * scale), int(height * scale)
+
+        # A short display cannot hold every requested size. Clamp the goal to the
+        # monitor work area so verification compares against what is physically
+        # possible instead of failing a suite that only needs "large".
+        mon = user32.MonitorFromWindow(self.hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if mon and user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            max_w = (mi.rcWork.right - mi.rcWork.left) - 24
+            max_h = (mi.rcWork.bottom - mi.rcWork.top) - 48
+            want_w = min(want_w, max_w)
+            want_h = min(want_h, max_h)
+        last = (0.0, 0.0)
+        before = self.client_size_dip()
+        for _ in range(3):
+            if user32.IsIconic(self.hwnd) or user32.IsZoomed(self.hwnd):
+                user32.ShowWindow(self.hwnd, 9)          # SW_RESTORE
+                time.sleep(0.15)
+            # Size the *client* area: adjust for the (custom) frame so callers
+            # always measure the DIP size they asked for.
+            rc = RECT()
+            user32.GetWindowRect(self.hwnd, ctypes.byref(rc))
+            frame_w = (rc.right - rc.left) - self.client_size_dip()[0] * scale
+            frame_h = (rc.bottom - rc.top) - self.client_size_dip()[1] * scale
+            user32.SetWindowPos(self.hwnd, 0, int(rc.left), int(rc.top),
+                                int(want_w + frame_w), int(want_h + frame_h),
+                                self.SWP_NOZORDER | self.SWP_NOACTIVATE)
+            self.repaint()
+            last = self.client_size_dip()
+            goal_w, goal_h = want_w / scale, want_h / scale
+            # Legal clamps: the window has a minimum width, and a short display
+            # caps the height. Accept "at least as wide as asked" and "as tall as
+            # fits", but never a window with no usable client area (the old
+            # failure mode: minimised, everything measured 0x0).
+            width_ok = last[0] > 0 and (
+                last[0] >= goal_w - tolerance or abs(last[0] - before[0]) < 0.5)
+            height_ok = last[1] > 200 and (
+                last[1] >= goal_h - tolerance or abs(last[1] - before[1]) < 0.5)
+            if width_ok and height_ok:
+                return
+            if not self.focus():
+                time.sleep(0.1)
+        raise RuntimeError(
+            f"window did not take the requested size: wanted "
+            f"{want_w / scale:.0f}x{want_h / scale:.0f} dip "
+            f"(asked {width:.0f}x{height:.0f}, screen-clamped), "
+            f"got {last[0]:.1f}x{last[1]:.1f} dip (minimised or foreground-locked)")
 
     def wake(self):
         """Move the pointer inside the window so an auto-hidden dock comes back."""

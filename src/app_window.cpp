@@ -5524,6 +5524,14 @@ void AppWindow::DismissUpdateNag() {
 }
 
 bool AppWindow::ShouldAutoCheckForUpdates() {
+    // Automation, CI and screen recordings drive the UI with synthetic input;
+    // a background check that lands mid-run pops a sheet, steals focus and
+    // pins the chrome, which reads as a flaky fade. Opt out via the environment.
+    WCHAR noCheck[8] = {};
+    if (GetEnvironmentVariableW(L"WINPREVIEW_NO_UPDATE_CHECK", noCheck, 8) > 0 &&
+        noCheck[0] != L'0') {
+        return false;
+    }
     if (!m_autoCheckUpdates) return false;
     ULONGLONG lastCheckFileTime = 0;
     if (RegReadU64(REG_VAL_LAST_UPDATE_CHECK, lastCheckFileTime)) {
@@ -10792,6 +10800,18 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP + 210: /* Diagnostic: search open */ {
             return (LRESULT)(m_showSearch ? 1 : 0);
         }
+        case WM_APP + 316: /* Diagnostic: text widest line, DIP x10 */ {
+            return (LRESULT)(m_text.MaxLineWidth() * 10.0f);
+        }
+
+        case WM_APP + 315: /* Diagnostic: PDF raster (scale x100 | bitmap width) */ {
+            UINT w = 0;
+            if (m_pdfPageBitmap) w = (UINT)m_pdfPageBitmap->GetPixelSize().width;
+            if (w > 0xFFFF) w = 0xFFFF;
+            return (LRESULT)((int)(m_pdfRasterScale * 100.0f) & 0xFFFF) |
+                   ((LRESULT)w << 16);
+        }
+
         case WM_APP + 308: /* Diagnostic: hovered toolbar button id */ {
             return (LRESULT)m_hoveredButtonId;
         }
@@ -13475,7 +13495,13 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         if (m_hudHwnd) InvalidateRect(m_hudHwnd, NULL, FALSE);
                         return 0;
                     }
-                    if (m_arrowKeyNavEnabled) NavigateFolder(-1);
+                    // Paged documents turn pages: every reader does, and Page
+                    // Up/Down already agree. Files still change with Alt+arrows.
+                    if (m_docType == DocumentType::Pdf || m_docType == DocumentType::Rtf) {
+                        PrevPage();
+                    } else if (m_arrowKeyNavEnabled) {
+                        NavigateFolder(-1);
+                    }
                     return 0;
                 case VK_RIGHT:
                     if (isCtrl && m_docType == DocumentType::Media) {
@@ -13484,7 +13510,11 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         if (m_hudHwnd) InvalidateRect(m_hudHwnd, NULL, FALSE);
                         return 0;
                     }
-                    if (m_arrowKeyNavEnabled) NavigateFolder(1);
+                    if (m_docType == DocumentType::Pdf || m_docType == DocumentType::Rtf) {
+                        NextPage();
+                    } else if (m_arrowKeyNavEnabled) {
+                        NavigateFolder(1);
+                    }
                     return 0;
                 case VK_PRIOR: // Page Up
                     if (m_docType == DocumentType::Font && m_font.GetFaceCount() > 1) {
