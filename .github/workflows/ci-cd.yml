@@ -214,6 +214,37 @@ jobs:
           if (-not $manifest.version) { throw "Release manifest is missing a version." }
           "tag=v$($manifest.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Compose release notes
+        shell: pwsh
+        run: |
+          # The manifest already carries the notes the in-app update sheet shows;
+          # publishing those beats GitHub's generic compare link.
+          $manifest = Get-Content "release-assets/dist/Installer/version.json" -Raw | ConvertFrom-Json
+          $notes = ([string]$manifest.notes).Replace("`r`n", "`n").Trim()
+          $notes = $notes -replace '(?im)^what''s new\s*$\n?', ''
+          $setup = Get-Item "release-assets/dist/Installer/WinPreview-Setup-x64.exe"
+          $portable = Get-Item "release-assets/dist/Installer/WinPreview-Portable-x64.zip"
+          $lines = @(
+            "## WinPreview $($manifest.version)",
+            "",
+            "_Released $($manifest.release_date)_",
+            "",
+            $notes,
+            "",
+            "| Download | Size |",
+            "| :--- | ---: |",
+            "| ``WinPreview-Setup-x64.exe`` (recommended) | $([math]::Round($setup.Length / 1e6, 1)) MB |",
+            "| ``WinPreview-Portable-x64.zip`` | $([math]::Round($portable.Length / 1e6, 1)) MB |",
+            "",
+            "> Not Authenticode-signed yet: SmartScreen may warn on first run (More info -> Run anyway).",
+            "> Update manifests are signed and verified before any update is applied.",
+            "",
+            "**Full changelog:** https://github.com/Code-Xceed/WinPreview/blob/main/CHANGELOG.md"
+          )
+          $out = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          ($lines -join "`n") | Out-File -FilePath $out -Encoding utf8
+          Write-Host "Release notes:"; Get-Content $out
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -224,6 +255,7 @@ jobs:
             release-assets/dist/Installer/WinPreview-Portable-x64.zip
             release-assets/dist/Installer/version.json
             release-assets/dist/Installer/version.json.sig
+          body_path: ${{ runner.temp }}/release-notes.md
           draft: false
           prerelease: false
-          generate_release_notes: true
+          generate_release_notes: false
