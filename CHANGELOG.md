@@ -5,6 +5,159 @@ All notable changes to **WinPreview** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.34] - 2026-12-01
+
+- PDFs and RTF documents now turn pages with the arrow keys, the way every reader does and the way the shortcut reference already described. Alt+arrow still moves to the previous/next file.
+- Typing or deleting in the text editor now updates the horizontal scroll extent immediately, so a long line you just typed is fully reachable with the scrollbar (the widest-line measurement used to be taken once per file).
+- Background update checks can be switched off with WINPREVIEW_NO_UPDATE_CHECK=1, so automation, CI and screen recordings never get an update sheet landing in the middle of their run.
+- Removed a stale duplicate copy of app_window.cpp that was sitting in the source folder.
+
+## [1.3.33] - 2026-11-30
+
+- Fixed a black rectangle that could stay on screen after closing the three-dot menu (or the right-click menu) while a video or a web page was playing. The surface is now always restored, whichever way the menu is dismissed: clicking elsewhere, pressing the button again, Esc, switching files, entering fullscreen or resizing the window.
+- The three-dot button now closes its own menu when pressed again.
+- Menus opened over video still keep the video playing underneath, and closing them leaves no trace.
+
+## [1.3.32] - 2026-11-30
+
+- Every menu is now part of the app's own dark interface: the toolbar overflow, the player's "More actions" menu and the right-click menu share one rounded, blurred menu with icons, shortcuts and dividers. The native Windows popup is gone from the preview surface.
+- Hover labels were moved out of the toolbar: the floating dock's tooltip now hangs below the pill, and the player's tooltips sit above its bar, so they never cover the controls you are reading about.
+- Menus opened over a playing video or a live HTML page no longer blank it: the child surface is clipped around the menu, so the video keeps playing underneath.
+- Labels are hidden while a menu is open, and Esc, a click elsewhere or losing capture closes the menu.
+
+## [1.3.31] - 2026-11-29
+
+- Toolbar clicks are more reliable: the short 'don't hide yet' grace now applies only when the pointer just moved, so a click after any other reveal (activation, a previous click) is never ignored.
+- Hiding the toolbar can no longer be undone by the activation the same click causes, and the 60 fps pump re-arms itself, so a reveal can never freeze halfway and leave the toolbar invisible.
+- The toolbar show/hide regression is now covered by dedicated tests for images, audio and videos (including VLC's own video window).
+
+## [1.3.30] - 2026-11-27
+
+- Fixed the toolbar not coming back when you click: on videos the player's own video window was swallowing clicks, so the controls could stay hidden forever. A transparent input layer over the video now catches them, and images and audio use the same, more reliable show/hide rule.
+- The toolbar no longer gets stuck in a hidden state after auto-hide; clicking always brings it back, and clicking again hides it as expected.
+- CI now reports the exact generated fixture that fails (build annotations) and uses the reader path for HTML, so the public matrix is deterministic.
+
+## [1.3.29] - 2026-11-27
+
+- HTML now renders in the real browser engine (WebView2) with page scripting switched off, so layouts, tables, images and CSS match the web. If WebView2 is not installed, the built-in reader view still opens the page.
+- WebP and JPEG XL now decode with their own bundled decoders, so they work on a clean Windows install without Store extensions. Ctrl+C on a web page copies its text.
+- A signing self-test tool proves the release signing path end to end with a temporary certificate.
+- Public CI now also builds and checks the bundled WebP/JPEG XL decoders and the HTML paths.
+
+## [1.3.27] - 2026-11-27
+
+- HTML files open in a safe reader view: headings, paragraphs, lists, tables, code and links, with scripts and styles discarded and never run. Links are collected at the end.
+- JPEG XL is recognised. With a JPEG XL codec installed it decodes like any other image; without one the app names the extension to install instead of showing a wrong or blank picture.
+- Undecodable images no longer show the Windows file-type icon as if it were a preview. WebP, HEIF and AVIF explain a missing codec, and damaged images say so.
+- Screen readers now get a real UI Automation document (file name, format, page position, shortcut help) and hear page changes. Tab moves a visible focus ring through the toolbar, Enter presses, Esc leaves.
+- Public CI now runs a generated format matrix, and a signature gate can stop a release from publishing unsigned.
+
+## [1.3.26] - 2026-11-27
+
+- Rich Text (.rtf) now opens as a formatted document: headings, bold, italics, colours, lists, tables and images are laid out on a paper page, with Page Up / Page Down (or the wheel) to turn pages. Raw RTF markup is no longer shown.
+- Font collections (.ttc) open with their faces enumerated; Page Up / Page Down switches between the faces in the file.
+- Windows Installer packages (.msi) show a real package inspector: product, publisher, product/upgrade/package codes, language, install scope, feature and file counts, install size and signature — read from the MSI database instead of the executable header.
+- Update manifests must now be signed: the app refuses an unsigned or tampered update manifest, closing a downgrade path on networks that can intercept downloads.
+
+## [1.3.25] - 2026-11-27
+
+- Uninstalling now removes everything the app created: preferences, reading progress, logs and the previous-version backup, instead of leaving them behind.
+- Release builds can be code-signed: the publisher signs the app and the installer, timestamps them, and verifies the signature when a certificate is configured.
+- Uninstall and reinstall are covered by an automated round-trip test.
+
+## [1.3.24] - 2026-11-26
+
+- Fixed a crash when opening a Word, Excel, PowerPoint or EPUB file that is empty or damaged: the app now shows its usual 'can't open this' card instead of closing.
+- A damaged PDF no longer opens as gibberish text; it reports that it could not be read.
+- The sample book that shipped with the previewer is now a real EPUB.
+
+## [1.3.23] - 2026-11-26
+
+- Compressed SVG (.svgz) previews like any other vector graphic.
+- Certificate bundles (.p7b) open the certificate card, and a bundle reports how many certificates it holds.
+- A password-protected certificate file (.pfx/.p12) says so instead of showing an empty card.
+- Releases are now built with automatic retries, so a virus scanner holding a freshly built file can no longer fail a publish.
+
+## [1.3.22] - 2026-11-24
+
+- Animated GIFs play in the preview: frames advance at the file's own timing, and a still GIF simply stays still.
+- Large animations are bounded: up to 240 frames and 48 megapixels, otherwise the first frame is shown.
+- Multi-page TIFF files (from the previous release) keep their page navigation.
+
+## [1.3.21] - 2026-11-23
+
+- Multi-page TIFF files open as pages: the header shows PAGE 2 / 3 and the arrow keys or Page Up / Page Down move through the document.
+- Single-page images behave exactly as before - no pager appears.
+- Animated GIF playback is coming next.
+
+## [1.3.20] - 2026-11-22
+
+- EPUB books have a chapter rail: every chapter is a card you can click, and the one you are reading stays highlighted.
+- Page Down / Page Up still turn chapters, and the rail keeps up when you scroll.
+- Reading size is yours: Ctrl + makes the text larger, Ctrl - smaller, Ctrl 0 back to normal, and the choice is remembered.
+- Book text is set to a comfortable line length instead of stretching across the window.
+
+## [1.3.19] - 2026-11-21
+
+- Comics read as comics: .cbz and .cbr open as full pages instead of a file list.
+- Turn pages with the arrow keys, Page Up/Down, Space or the mouse wheel; the counter shows PAGE 3 / 40.
+- Pages are sorted in reading order (page 2 before page 10) and scaled to fill the window, with only one page held in memory.
+
+## [1.3.18] - 2026-11-20
+
+- EPUB books read like books now: chapters flow as real text with headings, paragraphs, lists and tables instead of a file listing.
+- Page Down / Page Up move between chapters, and the header shows where you are (CHAPTER 1 / 3).
+- WinPreview remembers your chapter for a book, so reopening it picks up where you stopped.
+
+## [1.3.17] - 2026-11-19
+
+- Presentations open as decks: PowerPoint (.pptx) and OpenDocument (.odp) slides show a numbered slide strip beside the current slide, with its title and bullet points.
+- Click any slide in the strip to jump to it; the header shows the deck size and your position (SLIDE 1 / 3).
+- Office documents now load in one package pass, so large decks open several times faster.
+
+## [1.3.16] - 2026-11-18
+
+- Spreadsheets open as real grids: Excel (.xlsx) and OpenDocument (.ods) workbooks show their sheets, with column letters and row numbers.
+- Click the sheet tabs to switch sheets; Shift+wheel scrolls across columns.
+- Numbers are right-aligned, Excel dates show as dates (2025-01-01 rather than 45658), and the header counts rows and columns.
+- Copy takes the whole active sheet as tab-separated text.
+
+## [1.3.15] - 2026-11-18
+
+- Word and OpenDocument files now show their real content instead of a Windows thumbnail: headings, paragraphs, bullet lists and tables, rendered at document sizes.
+- The header shows the document title from the file's own metadata, plus paragraph, heading and table counts.
+- Legacy .doc / .xls / .ppt files still use the system preview, and now say so: 'PREVIEW IMAGE â€¢ LEGACY FORMAT'.
+- Sheets (.xlsx/.ods) and slides (.pptx/.odp) keep the thumbnail for now and get the same honest label until their viewer lands.
+
+## [1.3.14] - 2026-11-17
+
+- Files WinPreview can't decode no longer show a generic dead end. They say exactly what is missing: 'Not supported yet' (DDS textures, macOS icons) or 'Needs an additional codec' (Canon/Fuji/Samsung RAW, MIDI, camera RAW video) with one line on what to install.
+- Unknown binaries keep the byte inspector; recognised formats now lead with the explanation.
+- Removed the fake '.prores' extension - ProRes clips live in .mov and still play there.
+
+## [1.3.13] - 2026-11-16
+
+- The floating toolbar no longer pushes its buttons outside the pill when the window is narrow: it folds the extra actions into the overflow menu instead.
+- Same fix for every viewer - images, text and code, spreadsheets, documents, fonts and archives.
+
+## [1.3.12] - 2026-11-15
+
+- Archives open for real: 7z, rar, zip, tar, gz, bz2, xz, iso, cab, lzh, cbr and their friends now list what's inside.
+- Folders inside an archive open with a double-click or Enter; the breadcrumb and Backspace take you back up.
+- .tar.gz and friends show the files inside the tarball, not just the tarball.
+- Password-protected archives say so instead of showing an empty list.
+
+## [1.3.11] - 2026-11-14
+
+- Fixed the start-up check added in the previous release: it could be skipped while WinPreview sat idle, which could make the app offer to restore an older version it did not need.
+- Rollback backups now also record their version in the backup folder, so recovery works even if the registry entry is missing.
+
+## [1.3.10] - 2026-11-14
+
+- If an update ever stops WinPreview from starting, the app notices after a few attempts and offers to bring back the previous version in one click.
+- The previous version is kept on your PC before every update, so restoring takes seconds and works without a connection.
+- A restore also stops that release from being offered again, so you are only asked when something newer is available.
+
 ## [1.3.9] - 2026-11-14
 
 ### Updates

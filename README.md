@@ -6,15 +6,16 @@
 
 <p align="center">
   <strong>Ultra-Fast Native C++20 QuickLook & Apple Preview for Windows.</strong><br>
-  Instant background-service launch (~40 ms) and a ~150 ms path from a cold start to a previewed file, with a small native footprint and pure Direct2D/Direct3D 11 hardware-accelerated rendering. No .NET, Electron or WebView2 runtime is required; the native PDFium and LibHEIF components ship in the package.
+  Instant background-service launch (~40 ms) and a ~170 ms path from a cold start to a previewed file, with a small native footprint and pure Direct2D/Direct3D 11 hardware-accelerated rendering. No .NET, Electron or WebView2 runtime is required; the native PDFium and LibHEIF components ship in the package.
 </p>
 
 <p align="center">
   <a href="https://en.cppreference.com/w/cpp/20"><img src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=c%2B%2B" alt="C++20" /></a>
   <a href="https://docs.microsoft.com/windows/win32/direct2d/direct2d-portal"><img src="https://img.shields.io/badge/Renderer-Direct2D%20%7C%20D3D11-0078D4?style=flat-square&logo=windows" alt="Direct2D / D3D11" /></a>
   <a href="https://microsoft.com/windows"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20x64-00ADEF?style=flat-square&logo=windows11" alt="Windows 10/11 x64" /></a>
-  <img src="https://img.shields.io/badge/Cold%20Launch-%3C%2035ms-brightgreen?style=flat-square" alt="Cold Launch < 35ms" />
-  <img src="https://img.shields.io/badge/Memory-%3C%2020MB%20RAM-success?style=flat-square" alt="Memory < 20MB RAM" />
+  <img src="https://img.shields.io/badge/Cold%20Launch-~170%20ms-brightgreen?style=flat-square" alt="Cold launch ~170 ms" />
+  <img src="https://img.shields.io/badge/Background%20Launch-~30%20ms-brightgreen?style=flat-square" alt="Background launch ~30 ms" />
+  <img src="https://img.shields.io/badge/Memory-~43MB%20private-lightgrey?style=flat-square" alt="Idle private memory ~43 MB" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -25,7 +26,7 @@
 - **Instant Spacebar Previews**: Seamlessly previews files from Windows Explorer or the Desktop on `Spacebar` press with a responsive 30ms debounced low-level hook.
 - **Universal Folder Navigation**: Hit `←` / `→` or use the sleek toolbar navigation capsule `[ ◀ | ▶ ]` with an active item counter (e.g. `(3/14)`) to traverse entire folders without reopening.
 - **Quick Open**: Press `Enter` or click `[ ↗ ]` to open the previewed file immediately in its default system application.
-- **Pure Native Win32 + Direct2D / D3D11**: No .NET runtimes, no Electron, no WebView2 overhead. Zero GC pauses, instant cold launch, and silky 120Hz/144Hz high-refresh rendering.
+- **Pure Native Win32 + Direct2D / D3D11**: no .NET runtime, no Electron, no bundled browser engine. WebView2 is used only when it is installed *and* you preview an HTML file (script disabled); every other format renders on the native Direct2D path with zero GC pauses and instant cold launch, and silky 120Hz/144Hz high-refresh rendering.
 - **Chromium PDFium Engine**: Vector-crisp multi-page PDF rendering with thumbnail navigation sidebar.
 - **Hardware-Accelerated Media & Images**: Instant WIC image decoding (PNG, JPG, WEBP, GIF, HEIC, RAW) and LibVLC media streaming with floating acrylic playback HUD.
 - **DirectWrite Code & Text Studio**: Syntax-tinted preview and in-place editing for 50+ languages (fast keyword / string / comment coloring, not a full parser) with line numbers, find bar (`Ctrl+F`), and save (`Ctrl+S`).
@@ -41,14 +42,21 @@ Tested on Windows 11 Pro 64-bit (Intel Core i7 / 16GB RAM / NVMe SSD):
 
 | Metric | Legacy Managed Frameworks | WinPreview Native C++20 | Performance Advantage |
 | :--- | :--- | :--- | :--- |
-| **Background Service Launch** | 1,240 ms – 2,100 ms | **~40 ms** | **30–50× faster** |
-| **Cold Launch → File Previewed** | 1,240 ms – 2,100 ms | **~150 ms** | **8–14× faster** |
+| **Background Service Launch** (file handed to the running app) | 1,240 ms – 2,100 ms | **~30 ms** (28–31 ms measured) | **40–70× faster** |
+| **Cold Launch → File Previewed** | 1,240 ms – 2,100 ms | **~170 ms** (median of 5, warm cache) | **7–12× faster** |
 | **Image Opening Latency** | 350 ms – 600 ms | **~18 ms** | **20× faster** |
 | **PDF Opening Latency** | 580 ms – 900 ms | **~10 ms** (first page raster follows asynchronously) | **60× faster to first paint** |
 | **Video Playback Latency** | 900 ms – 1,800 ms | **~60 ms** (requires VLC) | **15–30× faster** |
-| **Idle Memory Footprint** | 140 MB – 260 MB RAM | **~25–40 MB private** (working set additionally maps GPU driver pages) | **~75–85% less private memory** |
-| **Installer Size** | 51.5 MB Setup | **8.7 MB Setup (1.49 MB EXE)** | **📦 83% smaller** |
+| **Idle Memory Footprint** (image open, window idle) | 140 MB – 260 MB RAM | **~43 MB private / ~70 MB working set** | **~70–80% less private memory** |
+| **Installer Size** | 51.5 MB Setup | **11.6 MB Setup (2.3 MB EXE)** | **~77% smaller** |
 | **Dependencies** | .NET 8 + WinUI 3 + WebView2 | **No managed runtime (native Win32)** | Standalone |
+
+<sub>Measured on Windows 11 24H2, 1.3.34 release build, 1536×864 display at 125% DPI, warm file cache:
+cold launch = process start → window visible, median of 5 fresh processes (first run after a reboot is
+slower because the image is cold); background launch = second process handing a path to the resident
+instance, median of 4; memory = private bytes / working set 2.5 s after opening a 1920×1080 PNG and
+letting the window idle. "Legacy Managed Frameworks" figures are the publisher's published ranges for
+comparable .NET/Electron previewers; they are not measured here.</sub>
 
 ---
 
@@ -154,6 +162,20 @@ Download the latest `WinPreview-Setup-x64.exe` from [Releases](https://github.co
 
 ### Option 2: Portable Release
 Download the portable ZIP bundle, extract to your preferred directory, and launch `WinPreview.exe`.
+
+### About the Windows warning
+
+Releases are **not Authenticode-signed yet**, so Windows SmartScreen may show *"Windows protected your PC"*
+the first time you run the setup or the portable exe. Choose **More info → Run anyway**; the binaries are
+built by the public workflow in this repository ([`ci-cd.yml`](.github/workflows/ci-cd.yml)), and the update
+manifest itself **is** signed and verified before any update is applied. Code signing is the next release
+milestone; the signing step is already wired (`publish.ps1 -Sign`) and turns on the moment a certificate is
+configured.
+
+WinPreview sends no telemetry. The app itself makes no network requests except the update check (which can
+be disabled in Settings, or entirely with `WINPREVIEW_NO_UPDATE_CHECK=1`). One exception worth knowing: when
+the WebView2 runtime is installed, HTML files are previewed by it with **script disabled** — if the page
+itself references remote images or stylesheets, WebView2 will fetch those.
 
 ---
 
