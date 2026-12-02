@@ -1,0 +1,20 @@
+libheif 1.23.7 (decode-only)
+================================
+
+File shipped: libheif.dll
+Upstream:     https://github.com/strukturag/libheif (tag v1.23.7)
+Licence:      LGPL-3.0-or-later -- see LGPL-3.0.txt in this folder
+
+Built from upstream source with libde265 linked in statically and every
+encoder disabled:
+
+  -DWITH_LIBDE265=ON -DWITH_X265=OFF
+  -DWITH_AOM_DECODER=OFF -DWITH_AOM_ENCODER=OFF -DWITH_DAV1D=OFF
+  -DWITH_RAV1E=OFF -DWITH_SVTVP=OFF
+  -DWITH_JPEG_DECODER=OFF -DWITH_JPEG_ENCODER=OFF
+  -DWITH_OpenJPEG_DECODER=OFF -DWITH_OpenJPEG_ENCODER=OFF
+  -DENABLE_PLUGIN_LOADING=OFF
+  -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+
+The DLL is loaded dynamically from the application folder, so it can be
+replaced by a rebuild of the same interface without relinking WinPreview.

@@ -6,11 +6,9 @@ obj/
 *.exe
 *.dll
 !src/pdfium.dll
+!src/libheif.dll
 !src/7z.exe
 !src/7z.dll
-!src/libheif-*.dll
-!src/libde265-*.dll
-!src/libx265-*.dll
 !src/libstdc++-*.dll
 !src/libgcc_s_*.dll
 !src/libwinpthread-*.dll

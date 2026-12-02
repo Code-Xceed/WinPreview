@@ -65,7 +65,7 @@ comparable .NET/Electron previewers; they are not measured here.</sub>
 | Category | Supported Extensions | Engine / Capabilities |
 | :--- | :--- | :--- |
 | **Documents & PDFs** | `.pdf` | Chromium PDFium vector rendering, multi-page sidebar, smooth zoom |
-| **Images & RAW Photos** | `.heic`, `.heif`, `.avif`, `.webp`, `.jxl`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.tiff`, `.tif`, `.bmp`, `.ico`, `.cr2`, `.nef`, `.arw`, `.dng`, `.raw`, `.orf`, `.rw2`, `.pef` | Multi-tier LibHEIF + WIC hardware decoding, embedded Camera RAW preview extraction, Display P3 wide-gamut, EXIF inspector metadata. WebP and JPEG XL ship their own decoders (libwebp, libjxl), so they work on a clean Windows box without Store extensions |
+| **Images & RAW Photos** | `.heic`, `.heif`, `.webp`, `.jxl`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.tiff`, `.tif`, `.bmp`, `.ico`, `.cr2`, `.nef`, `.arw`, `.dng`, `.raw`, `.orf`, `.rw2`, `.pef` | Multi-tier LibHEIF + WIC hardware decoding, embedded Camera RAW preview extraction, Display P3 wide-gamut, EXIF inspector metadata. HEIC/HEIF, WebP and JPEG XL ship their own decoders (libheif, libwebp, libjxl), so they work on a clean Windows box without Store extensions. `.avif` needs an AV1 decoder: install the *AV1 Video Extension* from the Microsoft Store, or it shows as unsupported |
 | **Video & Audio** | `.mov`, `.mp4`, `.mkv`, `.m4v`, `.webm`, `.avi`, `.wmv`, `.flv`, `.ts`*, `.m2ts`, `.mts`*, `.mxf`, `.vob`, `.3gp`, `.ogv`, `.mp3`, `.wav`, `.flac`, `.m4a`, `.m4b`, `.aac`, `.ogg`, `.opus`, `.wma`, `.aiff`, `.ac3`, `.mka`, `.ape` | LibVLC playback when VLC 3.x is installed (or a portable `libvlc` folder next to the EXE); real-time Log-to-Rec.709 tone-mapping, acrylic transport HUD. `*` `.ts`/`.mts` are byte-sniffed: TypeScript opens in the code editor, transport streams play as video. |
 | **Programming Languages** | `.cpp`, `.c`, `.h`, `.hpp`, `.cs`, `.py`, `.rs`, `.go`, `.js`, `.ts`, `.tsx`, `.jsx`, `.swift`, `.kt`, `.zig`, `.lua`, `.php`, `.rb`, `.java`, `.r`, `.sql`, `.dart` | DirectWrite hardware text rendering, fast keyword/string/comment tinting, line numbers, caret navigation, editing & save (`Ctrl+S`) |
 | **Scripts & Shells** | `.ps1`, `.bat`, `.cmd`, `.sh`, `.bash`, `.zsh` | Shell syntax highlighting, line wrapping toggle |
@@ -142,7 +142,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | [PDFium](https://pdfium.googlesource.com/pdfium/) | PDF rendering | BSD-3-Clause |
 | [7-Zip](https://www.7-zip.org/) | Archive engine | LGPL / unRAR restriction |
-| [libheif](https://github.com/strukturag/libheif) + libde265 / libx265 | HEIF/AVIF images | LGPL / GPL |
+| [libheif](https://github.com/strukturag/libheif) 1.23.7 (decode-only, libde265 linked in) | HEIF/HEIC images | LGPL-3.0 |
 | [libwebp](https://github.com/webmproject/libwebp) | WebP images | BSD-3-Clause + PATENTS |
 | [libjxl](https://github.com/libjxl/libjxl) + highway / brotli | JPEG XL images | BSD-3-Clause |
 | [WebView2 SDK](https://learn.microsoft.com/microsoft-edge/webview2/) | HTML rendering | Microsoft redistributable |
@@ -225,7 +225,7 @@ Copyright &copy; 2026 Code-Xceed.
 | Component | Purpose | License |
 |---|---|---|
 | [PDFium](https://pdfium.googlesource.com/pdfium/) | PDF rendering (`pdfium.dll`) | BSD-3-Clause |
-| [libheif](https://github.com/strukturag/libheif) / libde265 / x265 | HEIC and AVIF decoding | LGPL-3.0 |
+| [libheif](https://github.com/strukturag/libheif) (decode-only, libde265 linked in) | HEIC/HEIF decoding | LGPL-3.0 |
 | [7-Zip](https://www.7-zip.org/) | Archive listing for `7z`, `rar`, `tar`, `gz`, `bz2`, `xz`, `iso`, `cab`, `lzh`, `cbr` and friends (`7z.exe`, `7z.dll`) | LGPL-2.1+ with the unRAR restriction, see [LICENSES/7-Zip-LGPL.txt](LICENSES/7-Zip-LGPL.txt) |
 
 The archive engine only lists entries; it never extracts an archive while

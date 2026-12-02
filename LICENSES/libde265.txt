@@ -1,0 +1,6 @@
+libde265 1.0.15 (HEVC decoder)
+==============================
+
+Distributed as part of libheif.dll (static link).
+Upstream: https://github.com/strukturag/libde265 (tag v1.0.15)
+Licence:  LGPL-3.0-or-later -- see LGPL-3.0.txt in this folder

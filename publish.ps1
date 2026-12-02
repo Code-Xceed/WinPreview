@@ -229,6 +229,20 @@ if (Test-Path $targetPublishDir) {
 
 Copy-Item -LiteralPath $builtExe -Destination (Join-Path $targetPublishDir "WinPreview.exe") -Force
 
+# Licence material ships with the app, not only in the repository: the installer
+# bundles LGPL components (libheif with libde265 linked in, 7-Zip) whose notices
+# and licence texts must travel with the binaries.
+foreach ($doc in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+    $src = Join-Path $ScriptDir $doc
+    if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination $targetPublishDir -Force }
+}
+$licDir = Join-Path $ScriptDir "LICENSES"
+if (Test-Path $licDir) {
+    $targetLic = Join-Path $targetPublishDir "LICENSES"
+    New-Item -ItemType Directory -Path $targetLic -Force | Out-Null
+    Copy-Item -Path (Join-Path $licDir "*") -Destination $targetLic -Force
+}
+
 $shouldSign = $Sign -or $RequireSignature -or [bool]$env:WINPREVIEW_SIGN_PFX -or
               [bool]$env:WINPREVIEW_SIGN_THUMBPRINT -or [bool]$env:WINPREVIEW_SIGN_SUBJECT
 if ($RequireSignature -and -not $shouldSign) {
@@ -244,10 +258,8 @@ $requiredDlls = @(
     "pdfium.dll",
     "7z.exe",
     "7z.dll",
-    "libheif-*.dll",
-    "libde265-*.dll",
-    "libx265-*.dll",
-    "libstdc++-*.dll",
+    "libheif*.dll",
+            "libstdc++-*.dll",
     "libgcc_s_*.dll",
     "libwinpthread-*.dll"
 )
@@ -392,20 +404,38 @@ if (-not $SkipInstaller) {
     }
 
     $issFile = Join-Path $ScriptDir "installer\WinPreview.iss"
-    # Inno can fail with "EndUpdateResource failed" while the setup exe is being
-    # scanned; drop the partial output and retry a few times.
+    # Compile into a scratch folder and move the result into place. Inno updates
+    # the setup executable's own resources at the very end ("Updating icons" /
+    # EndUpdateResource), which fails with ERROR_OPEN_FAILED (110) when the
+    # destination is being scanned or held by the shell. Retrying in place does
+    # not help; building elsewhere and moving the finished file does.
+    $issScratch = Join-Path $env:TEMP ("winpreview-iss-" + [Guid]::NewGuid().ToString("N"))
     $installerOk = $false
-    for ($attempt = 1; $attempt -le 6 -and -not $installerOk; $attempt++) {
-        if (Test-Path $installerPath) { Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue }
-        $isccProc = Start-Process -FilePath $iscc -ArgumentList "`"$issFile`"" -NoNewWindow -Wait -PassThru
-        if ($isccProc.ExitCode -eq 0) {
-            $installerOk = $true
+    for ($attempt = 1; $attempt -le 3 -and -not $installerOk; $attempt++) {
+        if (Test-Path $issScratch) { Remove-Item -LiteralPath $issScratch -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Path $issScratch -Force | Out-Null
+        $args = @("/O`"$issScratch`"", "`"$issFile`"")
+        $isccProc = Start-Process -FilePath $iscc -ArgumentList $args -NoNewWindow -Wait -PassThru
+        $built = Join-Path $issScratch "WinPreview-Setup-x64.exe"
+        if ($isccProc.ExitCode -eq 0 -and (Test-Path $built)) {
+            for ($move = 1; $move -le 6 -and -not $installerOk; $move++) {
+                try {
+                    if (Test-Path $installerPath) { Remove-Item -LiteralPath $installerPath -Force -ErrorAction Stop }
+                    Move-Item -LiteralPath $built -Destination $installerPath -Force -ErrorAction Stop
+                    $installerOk = $true
+                } catch {
+                    if ($move -eq 6) { Fail "Could not move the installer into $installerDir : $($_.Exception.Message)" }
+                    Start-Sleep -Seconds (2 * $move)
+                }
+            }
+        } elseif ($attempt -eq 3) {
+            Fail "Inno Setup compilation failed with exit code $($isccProc.ExitCode)"
         } else {
-            if ($attempt -eq 6) { Fail "Inno Setup compilation failed with exit code $($isccProc.ExitCode)" }
-            Write-Host "  installer attempt $attempt failed (exit $($isccProc.ExitCode)), retrying..." -ForegroundColor DarkYellow
+            Write-Host "  installer attempt $attempt failed (exit $($isccProc.ExitCode)), retrying..." -ForegroundColor Yellow
             Start-Sleep -Seconds (3 * $attempt)
         }
     }
+    if (Test-Path $issScratch) { Remove-Item -LiteralPath $issScratch -Recurse -Force -ErrorAction SilentlyContinue }
     if (-not (Test-Path $installerPath)) { Fail "Installer was not produced: $installerPath" }
 
     if ($shouldSign) { Invoke-SignFile $installerPath }
