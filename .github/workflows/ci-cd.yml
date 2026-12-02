@@ -245,6 +245,19 @@ jobs:
           $notes = $notes -replace '(?im)^what''s new\s*$\n?', ''
           $setup = Get-Item "release-assets/dist/Installer/WinPreview-Setup-x64.exe"
           $portable = Get-Item "release-assets/dist/Installer/WinPreview-Portable-x64.zip"
+          # Signing is optional in the build job; say what is actually true here.
+          $sig = Get-AuthenticodeSignature -LiteralPath $setup.FullName
+          if ($sig.Status -eq "Valid") {
+            $signingNote = @(
+              "> Signed by **$($sig.SignerCertificate.Subject)** (Authenticode, SHA-256, RFC 3161 timestamp).",
+              "> Update manifests are signed and verified before any update is applied."
+            )
+          } else {
+            $signingNote = @(
+              "> Not Authenticode-signed yet: SmartScreen may warn on first run (More info -> Run anyway).",
+              "> Update manifests are signed and verified before any update is applied."
+            )
+          }
           $lines = @(
             "## WinPreview $($manifest.version)",
             "",
@@ -257,8 +270,7 @@ jobs:
             "| ``WinPreview-Setup-x64.exe`` (recommended) | $([math]::Round($setup.Length / 1e6, 1)) MB |",
             "| ``WinPreview-Portable-x64.zip`` | $([math]::Round($portable.Length / 1e6, 1)) MB |",
             "",
-            "> Not Authenticode-signed yet: SmartScreen may warn on first run (More info -> Run anyway).",
-            "> Update manifests are signed and verified before any update is applied.",
+            $signingNote,
             "",
             "**Full changelog:** https://github.com/Code-Xceed/WinPreview/blob/main/CHANGELOG.md"
           )
