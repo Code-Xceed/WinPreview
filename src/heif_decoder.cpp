@@ -96,7 +96,17 @@ static bool InitializeHeif() {
     };
 
     std::wstring foundDll;
+    // Exact name first: an upgraded install may still contain a hash-named
+    // libheif-*.dll from an older release, and directory order would pick it.
     for (const auto& dir : candidateDirs) {
+        std::wstring exact = dir + L"\\libheif.dll";
+        if (GetFileAttributesW(exact.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            foundDll = exact;
+            break;
+        }
+    }
+    for (const auto& dir : candidateDirs) {
+        if (!foundDll.empty()) break;
         WIN32_FIND_DATAW fd;
         std::wstring searchPattern = dir + L"\\*heif*.dll";
         HANDLE hFind = FindFirstFileW(searchPattern.c_str(), &fd);

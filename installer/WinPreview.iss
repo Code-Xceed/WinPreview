@@ -4,7 +4,7 @@
 ; =====================================================================
 
 #define MyAppName "WinPreview"
-#define MyAppVersion "1.3.35"
+#define MyAppVersion "1.3.36"
 #define MyAppPublisher "Code-Xceed"
 #define MyAppURL "https://github.com/Code-Xceed/WinPreview"
 #define MyAppExeName "WinPreview.exe"
@@ -43,7 +43,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
 DisableProgramGroupPage=yes
-VersionInfoVersion=1.3.35.0
+VersionInfoVersion=1.3.36.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=WinPreview - Apple Preview for Windows
 VersionInfoCopyright=Copyright (C) 2026 Code-Xceed
@@ -59,6 +59,14 @@ Name: "fileassoc"; Description: "Register WinPreview as default viewer for PDF a
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Superseded runtimes. Inno only adds/overwrites with our [Files] wildcard, so
+; without this an upgrade keeps the old GPL libx265 + libde265 and the previous
+; hash-named libheif beside the new decode-only libheif.dll.
+Type: files; Name: "{app}\libheif-*.dll"
+Type: files; Name: "{app}\libde265-*.dll"
+Type: files; Name: "{app}\libx265-*.dll"
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "WinPreview.App"
