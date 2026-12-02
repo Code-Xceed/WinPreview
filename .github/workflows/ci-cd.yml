@@ -37,13 +37,34 @@ jobs:
         run: |
           Write-Host "Querying latest LLVM-MinGW release..."
           $headers = @{ "User-Agent" = "GitHub-Actions-CI" }
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest" -Headers $headers
+          # The release job inherits this step; a transient API/network blip must
+          # not fail a tagged release. Retry the lookup and the download.
+          $release = $null
+          for ($attempt = 1; $attempt -le 4 -and -not $release; $attempt++) {
+            try {
+              $release = Invoke-RestMethod -Uri "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest" -Headers $headers
+            } catch {
+              Write-Host "release lookup failed (attempt $attempt): $($_.Exception.Message)"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          if (-not $release) { throw "Could not query the LLVM-MinGW release after 4 attempts." }
           $asset = $release.assets | Where-Object { $_.name -like "*ucrt-x86_64.zip" } | Select-Object -First 1
           if (-not $asset) { throw "No LLVM-MinGW UCRT x86_64 asset found in latest release." }
           Write-Host "Downloading $($asset.name)..."
           $zipPath = "$env:RUNNER_TEMP\llvm-mingw.zip"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
-          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\llvm-mingw"
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 4 -and -not $downloaded; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -UseBasicParsing
+              $downloaded = $true
+            } catch {
+              Write-Host "download failed (attempt $attempt): $($_.Exception.Message)"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          if (-not $downloaded) { throw "Could not download the LLVM-MinGW archive after 4 attempts." }
+          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\llvm-mingw" -Force
           $dir = Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" | Where-Object { $_.PSIsContainer } | Select-Object -First 1
           $binDir = Join-Path $dir.FullName "bin"
           $binDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
