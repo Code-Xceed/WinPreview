@@ -163,10 +163,18 @@ Download the latest `WinPreview-Setup-x64.exe` from [Releases](https://github.co
 ### Option 2: Portable Release
 Download the portable ZIP bundle, extract to your preferred directory, and launch `WinPreview.exe`.
 
+### Code signing policy
+
+Releases are signed through the [SignPath Foundation](https://signpath.org) free
+Open Source Code Signing programme. Roles, build provenance, what is and is not
+signed, and how to verify a download are documented in
+[`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md).
+
 ### About the Windows warning
 
-Releases are **not Authenticode-signed yet**, so Windows SmartScreen may show *"Windows protected your PC"*
-the first time you run the setup or the portable exe. Choose **More info → Run anyway**; the binaries are
+Releases up to **1.3.36** are **not Authenticode-signed**, so Windows SmartScreen may show *"Windows protected your PC"*
+the first time you run the setup or the portable exe. Signed builds name their publisher in the file properties —
+check it before running anything. Choose **More info → Run anyway**; the binaries are
 built by the public workflow in this repository ([`ci-cd.yml`](.github/workflows/ci-cd.yml)), and the update
 manifest itself **is** signed and verified before any update is applied. Code signing is the next release
 milestone; the signing step is already wired (`publish.ps1 -Sign`) and turns on the moment a certificate is
