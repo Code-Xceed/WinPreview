@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "d2d_engine.h"
+#include "model_engine.h"
 #include "wic_decoder.h"
 #include "pdf_engine.h"
 #include "media_engine.h"
@@ -52,7 +53,8 @@ enum class DocumentType {
     Unsupported,
     OfficeDoc,
     Comic,
-    Rtf
+    Rtf,
+    Model     // 3D meshes: OBJ/STL/PLY/OFF/AMF/3DS/3MF/GLB/glTF
 };
 
 struct ThumbnailItem {
@@ -248,6 +250,23 @@ private:
     RECT m_menuClipChildRect = {};   // guarded child placement when clipped
     HWND m_menuClipVideo = nullptr;  // surfaces that actually carry a hole
     HWND m_menuClipWeb = nullptr;
+    // 3D preview: geometry, orbit camera and the cached rasterised frame.
+    ModelEngine m_model;
+    ModelCamera m_modelCam;
+    ID2D1Bitmap* m_modelBitmap = nullptr;
+    int m_modelBitmapW = 0;
+    int m_modelBitmapH = 0;
+    bool m_modelDirty = true;
+    bool m_modelDragging = false;
+    bool m_modelPanning = false;
+    POINT m_modelDragLast = {};
+    ULONGLONG m_modelLastInteraction = 0;
+    bool m_modelWireframe = false;
+    bool m_modelSmooth = true;
+    bool m_modelGrid = true;
+    bool m_modelStudio = true;
+    bool m_modelAutoRotate = false;
+    float m_modelAutoRotateSpeed = 12.0f;
     HWND m_videoInputHwnd = nullptr;
     LRESULT m_videoClickCount = 0;
     bool m_isAudioOnly = false;
@@ -304,6 +323,12 @@ private:
     std::vector<int> VisibleDockButtons() const;
     void CycleDockFocus(bool backwards);
     void ActivateFocusedDockButton();
+    bool LoadModel(const std::wstring& path);
+    void RenderModel(const D2D1_RECT_F& rect);
+    void RenderModelFrame(int pixelW, int pixelH, bool interactive);
+    void ResetModelView();
+    void InvalidateModelFrame();
+    void CloseModel();
     void LayoutHtmlView();
     void UpdateTooltipOverlay();
     void DestroyTooltipOverlay();

@@ -48,3 +48,5 @@ Run-WinPreview.bat
 /tests/
 /samples/
 /docs/
+# Local developer-machine helper (adds Defender exclusions); never shipped.
+tools/dev-defender-exclusions.ps1

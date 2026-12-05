@@ -95,7 +95,15 @@ enum ButtonId {
     BTN_SETTINGS_TOGGLE_REMEMBER_SIZE = 83,
     BTN_SETTINGS_TOGGLE_CLEAN_SHOWCASE = 84,
     BTN_SETTINGS_ABOUT_UPDATE_NOW = 85,
-    BTN_SETTINGS_ABOUT_GITHUB = 86
+    BTN_SETTINGS_ABOUT_GITHUB = 86,
+
+    // 3D model controls (overflow menu + keyboard shortcuts)
+    BTN_MODEL_RESET = 90,
+    BTN_MODEL_WIREFRAME = 91,
+    BTN_MODEL_SMOOTH = 92,
+    BTN_MODEL_GRID = 93,
+    BTN_MODEL_STUDIO = 94,
+    BTN_MODEL_AUTOROTATE = 95
 };
 
 static void CopyTextToClipboard(HWND hwnd, const std::wstring& text) {
@@ -164,6 +172,7 @@ AppWindow::~AppWindow() {
     SafeRelease(m_officeBitmap);
     m_svg.Close();
     m_font.Close();
+    CloseModel();
     m_rtf.Close();
     m_html.Close();
     m_htmlBounds = {};
@@ -1172,6 +1181,12 @@ bool AppWindow::OpenFile(const std::wstring& filePath) {
             if (targetW > 1200) { targetH = (int)((float)targetH * 1200.0f / (float)targetW); targetW = 1200; }
             if (targetW < 520) { targetH = (int)((float)targetH * 520.0f / (float)(std::max)(targetW, 1)); targetW = 520; }
             AdaptWindowToMedia(targetW, targetH);
+            success = true;
+        }
+    }
+    // 5.5 3D models (OBJ / STL / PLY / OFF / AMF / 3DS / 3MF / GLB / glTF)
+    else if (IsModelExtension(ext)) {
+        if (LoadModel(filePath)) {
             success = true;
         }
     }
@@ -4056,6 +4071,26 @@ std::vector<AppWindow::OverflowMenuItem> AppWindow::GetCurrentOverflowItems() co
     }
     std::wstring openWithLabel = L"Open with " + appName;
 
+    if (m_docType == DocumentType::Model) {
+        items.push_back({ BTN_MODEL_RESET, ICON_ZOOM_FIT, L"Reset view", L"R", false, false, true });
+        items.push_back({ BTN_MODEL_WIREFRAME, ICON_CROP, L"Wireframe", L"W", false, m_modelWireframe, true });
+        items.push_back({ BTN_MODEL_SMOOTH, ICON_INFO, m_modelSmooth ? L"Smooth shading" : L"Flat shading",
+                          L"S", false, m_modelSmooth, true });
+        items.push_back({ BTN_MODEL_GRID, ICON_TABLE, L"Ground grid", L"G", false, m_modelGrid, true });
+        items.push_back({ BTN_MODEL_STUDIO, ICON_FULLSCREEN, L"Studio background", L"", false, m_modelStudio, true });
+        items.push_back({ BTN_MODEL_AUTOROTATE, ICON_ROTATE_RIGHT, L"Auto-rotate", L"A", false,
+                          m_modelAutoRotate, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ BTN_INFO, ICON_INFO, L"File info", L"I", false, false, true });
+        items.push_back({ BTN_OPEN_WITH, ICON_OPEN_WITH, openWithLabel, L"Enter", false, false, true });
+        items.push_back({ BTN_UNSUPPORTED_REVEAL, ICON_FOLDER, L"Show in folder", L"Ctrl+Shift+R", false, false, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ BTN_SETTINGS, ICON_SETTINGS, L"Settings", L"Ctrl+,", false, false, true });
+        items.push_back({ BTN_TOOLBAR_FS, ICON_FULLSCREEN,
+                          m_isFullscreen ? L"Exit fullscreen" : L"Fullscreen", L"F", false, false, true });
+        return items;
+    }
+
     if (m_docType == DocumentType::Image) {
         items.push_back({ BTN_ROTATE_L, ICON_ROTATE_LEFT, L"Rotate left", L"L", false, false, true });
         items.push_back({ BTN_ROTATE_R, ICON_ROTATE_RIGHT, L"Rotate right", L"R", false, false, true });
@@ -4539,6 +4574,35 @@ void AppWindow::ExecuteOverflowCommand(int buttonId) {
     InvalidateRect(m_hwnd, NULL, FALSE);
 
     switch (buttonId) {
+        case BTN_MODEL_RESET:
+            ResetModelView();
+            break;
+        case BTN_MODEL_WIREFRAME:
+            m_modelWireframe = !m_modelWireframe;
+            ShowToast(m_modelWireframe ? L"Wireframe on" : L"Wireframe off");
+            InvalidateModelFrame();
+            break;
+        case BTN_MODEL_SMOOTH:
+            m_modelSmooth = !m_modelSmooth;
+            ShowToast(m_modelSmooth ? L"Smooth shading" : L"Flat shading");
+            InvalidateModelFrame();
+            break;
+        case BTN_MODEL_GRID:
+            m_modelGrid = !m_modelGrid;
+            ShowToast(m_modelGrid ? L"Grid on" : L"Grid off");
+            InvalidateModelFrame();
+            break;
+        case BTN_MODEL_STUDIO:
+            m_modelStudio = !m_modelStudio;
+            ShowToast(m_modelStudio ? L"Studio background" : L"Transparent background");
+            InvalidateModelFrame();
+            break;
+        case BTN_MODEL_AUTOROTATE:
+            m_modelAutoRotate = !m_modelAutoRotate;
+            ShowToast(m_modelAutoRotate ? L"Auto-rotate on" : L"Auto-rotate off");
+            InvalidateModelFrame();
+            break;
+
         case BTN_SIDEBAR:
             m_showSidebar = !m_showSidebar;
             SavePdfSidebarPref();
@@ -6313,6 +6377,28 @@ std::vector<AppWindow::OverflowMenuItem> AppWindow::GetContextMenuItems() const 
     std::vector<OverflowMenuItem> items;
     const bool editing = (m_docType == DocumentType::Text || m_docType == DocumentType::Spreadsheet);
 
+    if (m_docType == DocumentType::Model) {
+        items.push_back({ BTN_MODEL_RESET, ICON_ZOOM_FIT, L"Reset view", L"R", false, false, true });
+        items.push_back({ BTN_MODEL_WIREFRAME, ICON_CROP, L"Wireframe", L"W", false, m_modelWireframe, true });
+        items.push_back({ BTN_MODEL_SMOOTH, ICON_INFO, m_modelSmooth ? L"Smooth shading" : L"Flat shading",
+                          L"S", false, m_modelSmooth, true });
+        items.push_back({ BTN_MODEL_GRID, ICON_TABLE, L"Ground grid", L"G", false, m_modelGrid, true });
+        items.push_back({ BTN_MODEL_STUDIO, ICON_FULLSCREEN, L"Studio background", L"", false,
+                          m_modelStudio, true });
+        items.push_back({ BTN_MODEL_AUTOROTATE, ICON_ROTATE_RIGHT, L"Auto-rotate", L"A", false,
+                          m_modelAutoRotate, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ BTN_INFO, ICON_INFO, L"File info", L"I", false, false, true });
+        items.push_back({ BTN_OPEN_WITH, ICON_OPEN_WITH, L"Open with default app", L"Enter", false, false, true });
+        items.push_back({ BTN_UNSUPPORTED_REVEAL, ICON_FOLDER, L"Show in folder", L"Ctrl+Shift+R", false,
+                          false, true });
+        items.push_back({ 0, ICON_MORE, L"", L"", true, false, false });
+        items.push_back({ BTN_SETTINGS, ICON_SETTINGS, L"Settings", L"Ctrl+,", false, false, true });
+        items.push_back({ BTN_TOOLBAR_FS, ICON_FULLSCREEN,
+                          m_isFullscreen ? L"Exit fullscreen" : L"Fullscreen", L"F", false, false, true });
+        return items;
+    }
+
     if (editing) {
         items.push_back({ IDM_CTX_UNDO, ICON_UNDO, L"Undo", L"Ctrl+Z", false, false, m_text.CanUndo() });
         items.push_back({ IDM_CTX_REDO, ICON_REDO, L"Redo", L"Ctrl+Y", false, false, m_text.CanRedo() });
@@ -6368,6 +6454,36 @@ std::vector<AppWindow::OverflowMenuItem> AppWindow::GetContextMenuItems() const 
 
 void AppWindow::ExecuteContextCommand(int commandId) {
     CloseThemedMenu();
+
+    switch (commandId) {
+        case BTN_MODEL_RESET: ResetModelView(); return;
+        case BTN_MODEL_WIREFRAME:
+            m_modelWireframe = !m_modelWireframe;
+            ShowToast(m_modelWireframe ? L"Wireframe on" : L"Wireframe off");
+            InvalidateModelFrame();
+            return;
+        case BTN_MODEL_SMOOTH:
+            m_modelSmooth = !m_modelSmooth;
+            ShowToast(m_modelSmooth ? L"Smooth shading" : L"Flat shading");
+            InvalidateModelFrame();
+            return;
+        case BTN_MODEL_GRID:
+            m_modelGrid = !m_modelGrid;
+            ShowToast(m_modelGrid ? L"Grid on" : L"Grid off");
+            InvalidateModelFrame();
+            return;
+        case BTN_MODEL_STUDIO:
+            m_modelStudio = !m_modelStudio;
+            ShowToast(m_modelStudio ? L"Studio background" : L"Transparent background");
+            InvalidateModelFrame();
+            return;
+        case BTN_MODEL_AUTOROTATE:
+            m_modelAutoRotate = !m_modelAutoRotate;
+            ShowToast(m_modelAutoRotate ? L"Auto-rotate on" : L"Auto-rotate off");
+            InvalidateModelFrame();
+            return;
+        default: break;
+    }
     if (commandId == 0) return;
 
     switch (commandId) {
@@ -6507,12 +6623,150 @@ void AppWindow::ShowContextMenu(int screenX, int screenY) {
                    D2D1::RectF(pt.x, pt.y, pt.x + 1.0f, pt.y), false, true);
 }
 
+bool AppWindow::LoadModel(const std::wstring& path) {
+    CloseModel();
+    if (!m_model.Open(path)) return false;
+
+    m_docType = DocumentType::Model;
+    m_showSidebar = false;
+    if (m_hudHwnd) ShowWindow(m_hudHwnd, SW_HIDE);
+    m_model.FitCamera(m_modelCam);
+    m_modelDirty = true;
+
+    const ModelInfo& info = m_model.Info();
+    WCHAR badge[160];
+    const wchar_t* tris = L"triangles";
+    if (info.triangles == 1) tris = L"triangle";
+    if (info.isPointCloud) {
+        swprintf_s(badge, L"%s  %llu POINTS", info.formatName.c_str(),
+                   (unsigned long long)info.vertices);
+    } else {
+        swprintf_s(badge, L"%s  %llu %s", info.formatName.c_str(),
+                   (unsigned long long)info.triangles, tris);
+    }
+    m_formatBadgeText = badge;
+    m_isFitMode = true;
+
+    float dx = info.maxX - info.minX, dy = info.maxY - info.minY, dz = info.maxZ - info.minZ;
+    int w = 900, h = 680;
+    if (dx > 0 && dy > 0 && dz > 0) {
+        float aspect = dx / (std::max)(dy, 1e-3f);
+        w = 900;
+        h = (int)std::clamp(900.0f / (std::max)(aspect, 0.55f), 520.0f, 980.0f);
+    }
+    AdaptWindowToMedia(w, h);
+    InvalidateRect(m_hwnd, NULL, FALSE);
+    return true;
+}
+
+void AppWindow::CloseModel() {
+    m_model.Close();
+    SafeRelease(m_modelBitmap);
+    m_modelBitmapW = 0;
+    m_modelBitmapH = 0;
+    m_modelDirty = true;
+}
+
+void AppWindow::ResetModelView() {
+    if (m_docType != DocumentType::Model) return;
+    m_model.FitCamera(m_modelCam);
+    InvalidateModelFrame();
+    ShowToast(L"View reset");
+}
+
+void AppWindow::InvalidateModelFrame() {
+    m_modelDirty = true;
+    m_modelLastInteraction = GetTickCount64();
+    InvalidateRect(m_hwnd, NULL, FALSE);
+}
+
+void AppWindow::RenderModelFrame(int pixelW, int pixelH, bool interactive) {
+    if (!m_model.IsLoaded() || pixelW <= 0 || pixelH <= 0) return;
+    ID2D1HwndRenderTarget* rt = m_d2d.GetRenderTarget();
+    if (!rt) return;
+
+    ModelRenderOptions opts;
+    opts.width = pixelW;
+    opts.height = pixelH;
+    opts.supersample = interactive ? 1 : 2;
+    opts.smoothShading = m_modelSmooth && !(m_model.Info().formatName == L"STL");
+    if (!m_modelSmooth) opts.smoothShading = false;
+    opts.wireframe = m_modelWireframe;
+    opts.grid = m_modelGrid;
+    opts.studioBackground = m_modelStudio;
+
+    std::vector<uint32_t> pixels;
+    if (!m_model.Render(m_modelCam, opts, pixels)) return;
+
+    SafeRelease(m_modelBitmap);
+    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f * m_dpiScale, 96.0f * m_dpiScale);
+    rt->CreateBitmap(D2D1::SizeU((UINT32)pixelW, (UINT32)pixelH), pixels.data(),
+                     (UINT32)pixelW * 4, props, &m_modelBitmap);
+    m_modelBitmapW = pixelW;
+    m_modelBitmapH = pixelH;
+    m_modelDirty = false;
+}
+
+void AppWindow::RenderModel(const D2D1_RECT_F& rect) {
+    if (!m_model.IsLoaded()) return;
+    ID2D1HwndRenderTarget* rt = m_d2d.GetRenderTarget();
+    if (!rt) return;
+
+    const float availW = (std::max)(64.0f, rect.right - rect.left - 48.0f);
+    const float availH = (std::max)(64.0f, rect.bottom - rect.top - 48.0f);
+
+    // Interactive frames trade resolution for latency; the idle frame is crisp.
+    const ULONGLONG idleMs = GetTickCount64() - m_modelLastInteraction;
+    const bool interactive = m_modelDragging || m_modelPanning || idleMs < 140;
+
+    uint64_t tris = (std::max)(m_model.TriangleCount(), (uint64_t)1);
+    float budget = interactive ? 320000.0f : 900000.0f;   // shaded-ish pixels
+    float scale = std::sqrt(budget / (float)tris);
+    scale = std::clamp(scale, 0.45f, 1.0f);
+    if (interactive) scale = (std::min)(scale, 0.85f);
+
+    int pixelW = (int)std::clamp(availW * m_dpiScale * scale, 320.0f, 1600.0f);
+    int pixelH = (int)std::clamp(availH * m_dpiScale * scale, 240.0f, 1200.0f);
+
+    if (m_modelDirty || pixelW != m_modelBitmapW || pixelH != m_modelBitmapH || !m_modelBitmap) {
+        RenderModelFrame(pixelW, pixelH, interactive);
+    }
+    if (!m_modelBitmap) return;
+
+    // Always fill the available area: a lower render resolution changes the
+    // bitmap size, never the framing (otherwise the viewport shrinks while the
+    // camera is unchanged).
+    float drawW = availW;
+    float drawH = availH;
+    float left = rect.left + (rect.right - rect.left) * 0.5f - drawW * 0.5f;
+    float top = rect.top + (rect.bottom - rect.top) * 0.5f - drawH * 0.5f;
+    D2D1_RECT_F dest = D2D1::RectF(left, top, left + drawW, top + drawH);
+
+    if (!m_modelStudio) {
+        D2D1_ROUNDED_RECT plate = D2D1::RoundedRect(
+            D2D1::RectF(dest.left - 1, dest.top - 1, dest.right + 1, dest.bottom + 1), 6.0f, 6.0f);
+        rt->DrawRoundedRectangle(plate, m_d2d.BrushBorderSubtle, 1.0f);
+    }
+    rt->DrawBitmap(m_modelBitmap, dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+
+    // A peek at what the model is while the chrome is hidden.
+    if (m_showSidebar && false) { /* sidebar for models comes later */ }
+}
+
 void AppWindow::RenderCanvas(const D2D1_RECT_F& rect) {
     ID2D1HwndRenderTarget* rt = m_d2d.GetRenderTarget();
 
     // 0. HTML in a WebView2 child: nothing for Direct2D to paint in that area.
     if (m_docType == DocumentType::Markdown && m_html.IsActive()) {
         LayoutHtmlView();
+        return;
+    }
+
+    // 0. 3D model: draws the cached rasterised frame
+    if (m_docType == DocumentType::Model) {
+        RenderModel(rect);
         return;
     }
 
@@ -9503,6 +9757,7 @@ LRESULT AppWindow::HandleHudMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_LBUTTONDBLCLK:
         case WM_LBUTTONDOWN: {
+
             ++m_leftDownCount;
             if (m_keyboardFocusId != 0) m_keyboardFocusId = 0;
             SetCapture(m_hudHwnd);
@@ -9564,6 +9819,13 @@ LRESULT AppWindow::HandleHudMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_LBUTTONUP: {
+            if (m_docType == DocumentType::Model && m_modelDragging) {
+                m_modelDragging = false;
+                m_modelPanning = false;
+                if (GetCapture() == m_hwnd) ReleaseCapture();
+                InvalidateModelFrame();   // crisp frame once the hand stops
+                return 0;
+            }
             ReleaseCapture();
             m_isScrubbing = false;
             m_isVolDragging = false;
@@ -9581,6 +9843,12 @@ LRESULT AppWindow::HandleHudMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_MOUSEWHEEL: {
+            if (m_docType == DocumentType::Model) {
+                int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                m_model.Zoom(m_modelCam, (float)delta / (float)WHEEL_DELTA);
+                InvalidateModelFrame();
+                return 0;
+            }
             WakeAllUiAndCursor();
             if (m_showUpdateSheet && m_updateNotesMaxScroll > 1.0f) {
                 POINT wheelPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -10800,6 +11068,15 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP + 210: /* Diagnostic: search open */ {
             return (LRESULT)(m_showSearch ? 1 : 0);
         }
+        case WM_APP + 317: /* Diagnostic: 3D view state */ {
+            return (LRESULT)((m_modelWireframe ? 1 : 0) |
+                             (m_modelGrid ? 2 : 0) |
+                             (m_modelSmooth ? 4 : 0) |
+                             (m_modelStudio ? 8 : 0) |
+                             (m_modelAutoRotate ? 16 : 0) |
+                             ((LRESULT)(int)(m_modelCam.yaw * 100.0f) << 8));
+        }
+
         case WM_APP + 316: /* Diagnostic: text widest line, DIP x10 */ {
             return (LRESULT)(m_text.MaxLineWidth() * 10.0f);
         }
@@ -10976,6 +11253,19 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     InvalidateRect(m_hwnd, NULL, FALSE);
                 }
                 m_hoverTimeMs = 0;
+            }
+
+            if (m_docType == DocumentType::Model && m_modelAutoRotate && m_model.IsLoaded()) {
+                // Own tick source: this runs before the shared elapsed-time calc.
+                static ULONGLONG s_lastSpin = 0;
+                const ULONGLONG spinNow = GetTickCount64();
+                float spinDt = (s_lastSpin == 0) ? 0.016f
+                                                : (float)(spinNow - s_lastSpin) / 1000.0f;
+                s_lastSpin = spinNow;
+                spinDt = (std::min)(spinDt, 0.1f);
+                m_modelCam.yaw += (m_modelAutoRotateSpeed * 3.14159265f / 180.0f) * spinDt;
+                m_modelDirty = true;
+                InvalidateRect(m_hwnd, NULL, FALSE);
             }
 
             // High-precision elapsed time calculation for accurate 3-second timer
@@ -11315,7 +11605,8 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 (m_zoom != m_targetZoom || m_panX != m_targetPanX || m_panY != m_targetPanY) ||
                 (m_showSidebar && (m_sidebarScrollY != m_targetSidebarScrollY ||
                                    m_outlineScrollY != m_targetOutlineScrollY)) ||
-                (m_showOverflowMenu && m_overflowScrollY != m_targetOverflowScrollY);
+                (m_showOverflowMenu && m_overflowScrollY != m_targetOverflowScrollY) ||
+                (m_docType == DocumentType::Model && m_modelAutoRotate);
             MaybeSleepAnimTimer(animationsActive);
             return 0;
         }
@@ -12482,6 +12773,16 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
 
+            // 5.5 3D model: drag orbits, Shift+drag pans
+            if (m_docType == DocumentType::Model) {
+                m_modelDragging = true;
+                m_modelPanning = (wParam & MK_SHIFT) != 0;
+                m_modelDragLast = physPt;
+                m_modelLastInteraction = GetTickCount64();
+                m_modelDirty = true;
+                return 0;
+            }
+
             // 6. Canvas pan drag
             m_isDragging = true;
             m_isMomentumActive = false;
@@ -12495,6 +12796,21 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_MOUSEMOVE: {
             POINT physPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             D2D1_POINT_2F pt = ClientToDip(physPt);
+
+            if (m_docType == DocumentType::Model && m_modelDragging) {
+                float dxDip = (float)(physPt.x - m_modelDragLast.x) / m_dpiScale;
+                float dyDip = (float)(physPt.y - m_modelDragLast.y) / m_dpiScale;
+                m_modelDragLast = physPt;
+                if (m_modelPanning) {
+                    m_model.Pan(m_modelCam, dxDip, dyDip);
+                } else {
+                    m_model.Orbit(m_modelCam, dxDip, dyDip);
+                }
+                m_modelLastInteraction = GetTickCount64();
+                m_modelDirty = true;
+                InvalidateRect(m_hwnd, NULL, FALSE);
+                return 0;
+            }
 
             if (m_docType == DocumentType::Folder && m_folder.IsArchive()) {
                 int row = m_folder.HitTestRow(pt.x, pt.y, GetCanvasRectDip());
@@ -12943,6 +13259,35 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_SYSKEYDOWN:
         case WM_KEYDOWN: {
+            if (m_docType == DocumentType::Model) {
+                const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (!ctrl) {
+                    switch (wParam) {
+                        case 'R': ResetModelView(); return 0;
+                        case 'W':
+                            m_modelWireframe = !m_modelWireframe;
+                            ShowToast(m_modelWireframe ? L"Wireframe on" : L"Wireframe off");
+                            InvalidateModelFrame();
+                            return 0;
+                        case 'G':
+                            m_modelGrid = !m_modelGrid;
+                            ShowToast(m_modelGrid ? L"Grid on" : L"Grid off");
+                            InvalidateModelFrame();
+                            return 0;
+                        case 'S':
+                            m_modelSmooth = !m_modelSmooth;
+                            ShowToast(m_modelSmooth ? L"Smooth shading" : L"Flat shading");
+                            InvalidateModelFrame();
+                            return 0;
+                        case 'A':
+                            m_modelAutoRotate = !m_modelAutoRotate;
+                            ShowToast(m_modelAutoRotate ? L"Auto-rotate on" : L"Auto-rotate off");
+                            InvalidateModelFrame();
+                            return 0;
+                        default: break;
+                    }
+                }
+            }
             WakeAllUiAndCursor();
             // Any key can start an animation (play/pause, page turns, scrolling).
             EnsureAnimTimer();
