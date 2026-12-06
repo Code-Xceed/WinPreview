@@ -849,6 +849,38 @@ bool Parse3mf(const std::wstring& path, Builder& b, ModelInfo& info) {
     return true;
 }
 
+// --------------------------------------------------------------- Draco ------
+// glTF's KHR_draco_mesh_compression stores geometry in a Draco stream. The
+// decoder lives in draco_bridge.dll (built from upstream 1.5.7); loading it on
+// demand keeps the dependency out of the main binary and its ABI.
+struct DracoApi {
+    HMODULE dll = nullptr;
+    int (*decode)(const uint8_t*, size_t, int32_t, int32_t, float**, float**, uint32_t**,
+                  int32_t*, int32_t*, const char**) = nullptr;
+    void (*freeBuffer)(void*) = nullptr;
+    bool tried = false;
+    bool ready() const { return dll && decode && freeBuffer; }
+};
+
+static DracoApi& Draco() {
+    static DracoApi api;
+    if (api.tried) return api;
+    api.tried = true;
+    WCHAR exePath[MAX_PATH] = {};
+    if (!GetModuleFileNameW(NULL, exePath, MAX_PATH)) return api;
+    std::wstring dir(exePath);
+    size_t slash = dir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) dir = dir.substr(0, slash);
+    std::wstring dllPath = dir + L"\\draco_bridge.dll";
+    api.dll = LoadLibraryExW(dllPath.c_str(), NULL,
+                             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!api.dll) api.dll = LoadLibraryW(L"draco_bridge.dll");
+    if (!api.dll) return api;
+    api.decode = (decltype(api.decode))GetProcAddress(api.dll, "wp_draco_decode");
+    api.freeBuffer = (decltype(api.freeBuffer))GetProcAddress(api.dll, "wp_draco_free");
+    return api;
+}
+
 // ------------------------------------------------------------- glTF / GLB ---
 struct JVal {
     enum Type { Null, Bool, Num, Str, Arr, Obj } type = Null;
@@ -1049,6 +1081,73 @@ bool ParseGltf(const std::string& json, const std::string& bin, const std::wstri
         for (const JVal& prim : prims->arr) {
             const JVal* attrs = prim.Get("attributes");
             if (!attrs) continue;
+
+            // --- KHR_draco_mesh_compression ---------------------------------
+            const JVal* ext = prim.Get("extensions");
+            const JVal* draco = ext ? ext->Get("KHR_draco_mesh_compression") : nullptr;
+            if (draco) {
+                const JVal* dattrs = draco->Get("attributes");
+                const JVal* views = root.Get("bufferViews");
+                int bvIndex = (int)draco->N("bufferView", -1);
+                if (!dattrs || !views || bvIndex < 0 || (size_t)bvIndex >= views->arr.size()) {
+                    continue;
+                }
+                const JVal& bv = views->arr[(size_t)bvIndex];
+                int bufferIdx = (int)bv.N("buffer", 0);
+                if (bufferIdx < 0 || (size_t)bufferIdx >= buffers.size()) continue;
+                size_t bvOffset = (size_t)bv.N("byteOffset", 0);
+                size_t bvLength = (size_t)bv.N("byteLength", 0);
+                if (bvLength == 0 || bvOffset + bvLength > buffers[(size_t)bufferIdx].size()) continue;
+                if (!Draco().ready()) continue;   // no decoder: primitive is skipped
+
+                int32_t posId = (int32_t)dattrs->N("POSITION", -1);
+                int32_t nrmId = (int32_t)dattrs->N("NORMAL", -1);
+                float* positions = nullptr;
+                float* normals = nullptr;
+                uint32_t* indices = nullptr;
+                int32_t indexCount = 0;
+                int32_t vertexCount = 0;
+                const char* error = "";
+                int rc = Draco().decode(
+                    (const uint8_t*)buffers[(size_t)bufferIdx].data() + bvOffset, bvLength,
+                    posId, nrmId, &positions, &normals, &indices, &indexCount, &vertexCount,
+                    &error);
+                if (rc != 0 || !positions || vertexCount <= 0) {
+                    if (positions) Draco().freeBuffer(positions);
+                    if (normals) Draco().freeBuffer(normals);
+                    if (indices) Draco().freeBuffer(indices);
+                    continue;
+                }
+
+                uint32_t base = (uint32_t)b.verts.size();
+                b.verts.reserve(b.verts.size() + (size_t)vertexCount);
+                for (int32_t i = 0; i < vertexCount; ++i) {
+                    ModelVertex v;
+                    v.px = positions[i * 3 + 0];
+                    v.py = positions[i * 3 + 1];
+                    v.pz = positions[i * 3 + 2];
+                    if (normals) {
+                        v.nx = normals[i * 3 + 0];
+                        v.ny = normals[i * 3 + 1];
+                        v.nz = normals[i * 3 + 2];
+                        b.hadNormals = true;
+                    }
+                    b.AddVertex(v);
+                }
+                for (int32_t i = 0; i + 2 < indexCount; i += 3) {
+                    uint32_t a = indices[i], c = indices[i + 1], e = indices[i + 2];
+                    if (a < (uint32_t)vertexCount && c < (uint32_t)vertexCount &&
+                        e < (uint32_t)vertexCount) {
+                        b.AddTriangle(base + a, base + c, base + e, { 0.62f, 0.66f, 0.72f });
+                    }
+                }
+                Draco().freeBuffer(positions);
+                if (normals) Draco().freeBuffer(normals);
+                Draco().freeBuffer(indices);
+                if (b.idx.size() / 3 > kMaxTriangles) return false;
+                continue;
+            }
+
             const JVal* posAcc = attrs->Get("POSITION");
             if (!posAcc) continue;
             size_t vcount = 0, comps = 0, stride = 0;

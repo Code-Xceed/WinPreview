@@ -24,6 +24,7 @@ copy /y "src\webview2\WebView2Loader.dll" "dist\WinPreview\" >nul 2>&1
 copy /y "src\7z.exe" "dist\WinPreview\7z.exe" >nul
 copy /y "src\7z.dll" "dist\WinPreview\7z.dll" >nul
 copy /y "src\*heif*.dll" "dist\WinPreview\" >nul 2>&1
+copy /y "src\draco_bridge.dll" "dist\WinPreview\" >nul 2>&1
 copy /y "src\libwinpthread*.dll" "dist\WinPreview\" >nul 2>&1
 copy /y "src\libstdc++*.dll" "dist\WinPreview\" >nul 2>&1
 copy /y "src\libgcc_s*.dll" "dist\WinPreview\" >nul 2>&1

@@ -11,6 +11,7 @@ apply to those files, not to WinPreview's source.
 | libde265 (HEVC decode, linked into `libheif.dll`) | bundled inside `libheif.dll` | LGPL-3.0 | https://github.com/strukturag/libde265 |
 | libstdc++ / libgcc / libwinpthread (LLVM-MinGW runtime) | `libstdc++-*.dll`, `libgcc_s_*.dll`, `libwinpthread-*.dll` | GPL-3.0 with GCC Runtime Library Exception | https://github.com/mstorsjo/llvm-mingw |
 | libwebp (WebP decode) | compiled into the executable | BSD-3-Clause | https://chromium.googlesource.com/webm/libwebp |
+| Draco (KHR_draco_mesh_compression, glTF) | `draco_bridge.dll` | Apache-2.0 | https://github.com/google/draco |
 | libjxl (JPEG XL decode) | `jxl.dll`, `jxl_cms.dll` | BSD-3-Clause | https://github.com/libjxl/libjxl |
 | libjxl bundled dependencies: Brotli, Highway, skcms, libpng, libjpeg-turbo, zlib, giflib, sjpeg, libwebp | `brotli*.dll`, linked into `jxl.dll` | MIT / Apache-2.0 / BSD-3-Clause / libpng / IJG / zlib / MIT / Apache-2.0 / BSD-3-Clause, verbatim in `src/jxl/licenses/` | https://github.com/libjxl/libjxl |
 | 7-Zip (archive reading, `.7z`, `.rar`, `.iso`, `.cab`, `.lzma`, `.zst` payloads) | `7z.exe`, `7z.dll` | LGPL-2.1-or-later **plus** the unRAR restriction | https://www.7-zip.org/ |

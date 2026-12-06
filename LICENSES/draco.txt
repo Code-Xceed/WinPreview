@@ -1,0 +1,18 @@
+Draco 1.5.7 (KHR_draco_mesh_compression decoder)
+================================================
+
+File shipped: draco_bridge.dll (WinPreview's thin C wrapper, statically linked
+against libdraco.a)
+Upstream:     https://github.com/google/draco (tag 1.5.7)
+Licence:      Apache-2.0 -- https://www.apache.org/licenses/LICENSE-2.0
+
+Built decoder-only with LLVM-MinGW clang 23 and CMake/Ninja:
+
+  -DBUILD_SHARED_LIBS=OFF -DDRACO_JS_GLUE=OFF -DDRACO_TESTS=OFF
+  -DDRACO_TRANSCODER_SUPPORTED=OFF -DDRACO_ANIMATION_ENCODING=OFF
+  -DDRACO_EXPERIMENTAL_IO=OFF -DCMAKE_CXX_FLAGS=-O2
+
+Two upstream files needed an explicit #include for libc++ 23:
+  src/draco/io/ply_reader.cc                              + <algorithm>
+  src/draco/compression/point_cloud/algorithms/float_points_tree_encoder.h + <iterator>
+The wrapper source is tools/draco_bridge/draco_bridge.cpp in this repository.

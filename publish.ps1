@@ -259,6 +259,7 @@ $requiredDlls = @(
     "7z.exe",
     "7z.dll",
     "libheif*.dll",
+    "draco_bridge.dll",
             "libstdc++-*.dll",
     "libgcc_s_*.dll",
     "libwinpthread-*.dll"
